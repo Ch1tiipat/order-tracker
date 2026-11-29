@@ -75,6 +75,13 @@ func TestRepoCreateThenGetReturnsSameOrder(t *testing.T) {
 	}
 
 	want.ID = id
+	// time.Time values are compared with Equal, which compares the instant.
+	// reflect.DeepEqual would also compare internal fields of time.Time.
+	if !got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+		t.Errorf("times = %v / %v, want %v / %v", got.CreatedAt, got.UpdatedAt, want.CreatedAt, want.UpdatedAt)
+	}
+	got.CreatedAt, got.UpdatedAt = time.Time{}, time.Time{}
+	want.CreatedAt, want.UpdatedAt = time.Time{}, time.Time{}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Get returned\n%+v\nwant\n%+v", got, want)
 	}
