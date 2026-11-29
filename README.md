@@ -162,6 +162,8 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
   ไม่มีตัวส่งซ้ำ (ดูนโยบายข้อ 4) ทางแก้ที่ยังไม่ได้ทำคือ transactional outbox + reconciler (ขั้น 4b)
 - **ไม่มี idempotency key ฝั่ง client:** ถ้า client ส่ง `POST /orders` ซ้ำ (เช่น ลองใหม่หลัง timeout) จะได้ order ซ้ำ
 - **ไม่มี DLQ (dead-letter queue):** event ที่ worker ประมวลผลไม่ได้ยังไม่มีที่พักแยก (ขั้น 4)
+- **API ต่อ MongoDB ด้วยผู้ใช้ root:** ผู้ใช้ที่ image สร้างจาก `MONGO_INITDB_ROOT_*` มีสิทธิ์ superuser
+  ควรสร้างผู้ใช้ที่มีสิทธิ์อ่าน/เขียนเฉพาะ database `orders` ให้แอปใช้แทน (ยังไม่ได้ทำ)
 - **ไม่มีการยืนยันตัวตน (authentication) ของ API:** ใครเรียกพอร์ต 8080 ได้ก็สร้าง order ได้
 - **405 ไม่ใช้รูปแบบ error กลาง:** body ของ 405 มาจาก `net/http` เป็นข้อความธรรมดา
 - **ไม่มีการแสดงรายการ order (list) หรือการแบ่งหน้า (pagination):** ดูได้ทีละ id เท่านั้น
