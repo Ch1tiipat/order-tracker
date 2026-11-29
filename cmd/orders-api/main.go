@@ -11,8 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
 	"order-tracker/internal/config"
 	"order-tracker/internal/httpapi"
+	"order-tracker/internal/mongorepo"
 )
 
 func main() {
@@ -34,7 +38,15 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	api := httpapi.New(logger)
+	// Connect does not wait for MongoDB to answer. If MongoDB is down the API
+	// still starts, and /readyz reports 503 until the database is reachable.
+	client, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI))
+	if err != nil {
+		return err
+	}
+	repo := mongorepo.New(client, cfg.MongoDB, cfg.DBTimeout)
+
+	api := httpapi.New(repo, repo, logger, time.Now)
 	server := &http.Server{
 		Addr:    cfg.HTTPAddr,
 		Handler: api.Routes(),
@@ -54,6 +66,7 @@ func run(logger *slog.Logger) error {
 	select {
 	case err := <-serverErr:
 		// The server stopped by itself, for example because the port is in use.
+		_ = client.Disconnect(context.Background())
 		return err
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
@@ -61,13 +74,18 @@ func run(logger *slog.Logger) error {
 
 	// Graceful shutdown: stop accepting new connections and wait for
 	// in-flight requests to finish, but never longer than ShutdownTimeout.
+	// MongoDB is closed last, because in-flight requests may still use it.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return err
+	shutdownErr := server.Shutdown(shutdownCtx)
+	if err := <-serverErr; !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
+		shutdownErr = err
 	}
-	if err := <-serverErr; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	if err := client.Disconnect(shutdownCtx); err != nil && shutdownErr == nil {
+		shutdownErr = err
+	}
+	if shutdownErr != nil {
+		return shutdownErr
 	}
 	logger.Info("orders-api stopped cleanly")
 	return nil
