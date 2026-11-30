@@ -143,7 +143,15 @@ mem_limit: 31m
 | `mem_limit` มีผลจริง | `docker inspect … {{.HostConfig.Memory}}` และ `docker stats` | mongo 1073741824 / `1GiB`, api 32505856 / `31MiB` |
 | ค่าตั้งต้นของ `stop_grace_period` คือ 10s | — | **ยังไม่ยืนยัน** ส่วนนี้ของหน้าเอกสารถูกตัด ไม่ได้อ่านคำต่อคำ เราตั้ง 15s เองจึงไม่ขึ้นกับค่าตั้งต้น |
 | `mongosh -p` แบบไม่ใส่ค่าจะถามรหัส | — | **ยังไม่ยืนยัน** มีแต่จากบทสรุปของหน้าเอกสาร ให้เจ้าของทดสอบเองใน 4.5 |
-| compose ตัด `\r` ท้ายบรรทัดของ `.env` หรือไม่ | — | **ยังไม่ยืนยัน** เอกสารไม่พูดถึง ให้บันทึก `.env` เป็น LF |
+| compose ตัด `\r` ท้ายบรรทัดของ `.env` หรือไม่ | (2026-11-30) โปรเจกต์ชั่วคราวนอก repo มี `.env` = `X=abc\r\n` (อ่านผ่าน `${X}`) และ `env_file` = `Y=abc\r\n` ใช้ `docker compose up` กับ container ที่รัน `printf %s "$X_INTERP" \| od -c` | ตัด `\r` ทั้งสองทาง ทั้งคู่ได้ `len=3` เป็น `a b c` (Compose v5.7.1) ทดสอบแค่ `docker compose` ไม่ได้ทดสอบ `docker run --env-file` จึงยังแนะนำให้บันทึกเป็น LF |
+
+**ผลตรวจเพิ่มภายใต้โหลด (2026-11-30)**
+
+| เรื่อง | คำสั่งและเงื่อนไข | ผล |
+|---|---|---|
+| api ภายใต้ request พร้อมกัน | `curl.exe --parallel --parallel-max N` ยิง `POST /orders` (body เดียวกับ 4.6) ระดับละ 1,000 ครั้ง ที่ N=10 และ N=50 ระหว่างยิงเก็บ `docker stats --no-stream` | N=10: `201` ×1000 ใช้เวลา 0.32s, N=50: `201` ×1000 ใช้เวลา 0.31s ค่า MEM สูงสุดที่เก็บได้ของ api คือ 9.621MiB และ 11.15MiB (limit 31MiB) ส่วน mongo คือ 200.8MiB และ 201.7MiB `OOMKilled=false` `RestartCount=0` **ข้อควรระวัง:** `docker stats --no-stream` ใช้เวลาประมาณ 2–3s ต่อครั้ง ซึ่งนานกว่าเวลายิง จึงอาจไม่ได้ค่าสูงสุดจริงระหว่างยิง |
+| mongo กับข้อมูล 200,000 เอกสาร | ฐาน `loadtest` แยกต่างหาก ใช้ `insertMany` 20 ครั้ง ครั้งละ 10,000 เอกสาร (4.0s) ตามด้วย `$group` ที่สแกนทั้ง collection แล้ว drop ฐาน | collection `size` 34,356,000 bytes, ใน cache 47,412,830 bytes จาก `maximum bytes configured` 536,870,912 (= 0.5 GiB) `docker stats` ของ mongo เพิ่มจาก 201.6MiB เป็น 277.2MiB (limit 1GiB) `OOMKilled=false` หลัง drop ยังเป็น 277.3MiB |
+| `down -v` แล้ว init ใหม่ | `docker compose down -v` ต่อด้วย `docker compose up -d --wait` | volume ถูกลบแล้วสร้างใหม่ `up --wait` เสร็จใน 6.2s `/readyz` ได้ `200` `POST` ได้ `201` login ด้วย mongosh ได้ role `root` ใน `admin` และ `countDocuments()` ได้ 1 |
 
 ---
 
