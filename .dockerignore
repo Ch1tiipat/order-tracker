@@ -1,0 +1,11 @@
+# Allowlist: ignore everything, then add back only what the build needs.
+# This way a new secret file (like .env) can never slip into the build
+# context by accident, because nothing is sent unless it is listed below.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+
+# Tests are not needed to build the binary.
+**/*_test.go
