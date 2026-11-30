@@ -47,6 +47,9 @@ services:
     # Longer than the API's SHUTDOWN_TIMEOUT (10s), so the API can finish
     # in-flight requests before Docker sends SIGKILL.
     stop_grace_period: 15s
+    # Measured 7.621MiB with docker stats after 200 POST /orders (2026-11-30).
+    # Owner's rule: 4x the measured value = 30.484MiB, rounded up to whole MiB.
+    mem_limit: 31m
 
 volumes:
   # Survives "docker compose down". Deleted by "docker compose down -v".
