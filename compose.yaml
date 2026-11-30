@@ -1,0 +1,32 @@
+# Order Tracker, step 2: MongoDB + orders-api.
+# Values in ${...} come from the .env file next to this file (never committed).
+# ${VAR:?message} stops "docker compose" with the message if VAR is unset or empty.
+
+services:
+  mongo:
+    image: mongo:9.0.8-resolute
+    # Arguments after the image name go to mongod. The cache cap is the same as step 1.
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      # The image creates this root user only when /data/db is empty (first start).
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?set MONGO_INITDB_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set MONGO_INITDB_ROOT_PASSWORD in .env}
+    ports:
+      # Without 127.0.0.1 Docker would listen on every network interface.
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    # Starting value chosen by the owner, not measured and not from the docs.
+    mem_limit: 1g
+    healthcheck:
+      # The mongo image defines no healthcheck of its own, so we add one.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+
+volumes:
+  # Survives "docker compose down". Deleted by "docker compose down -v".
+  mongo-data:
