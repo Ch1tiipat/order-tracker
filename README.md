@@ -1,6 +1,7 @@
 # Order Tracker
 
-REST API สำหรับสร้างและดูคำสั่งซื้อ (order) เขียนด้วย Go และเก็บข้อมูลใน MongoDB
+REST API สำหรับสร้างและดูคำสั่งซื้อ (order) เขียนด้วย Go เก็บข้อมูลใน MongoDB
+และใช้ Redis เป็น cache ของ `GET /orders/{id}` (ขั้น 3)
 เป็นโปรเจกต์ฝึกงาน (learning project)
 
 > **ใครเป็นคนสร้าง:** โค้ดและเอกสารในโปรเจกต์นี้สร้างด้วย Claude Code (AI coding agent)
@@ -72,6 +73,19 @@ Request body:
 | 404 | ไม่พบ order |
 | 500 | อ่านฐานข้อมูลไม่สำเร็จ |
 
+Response header `X-Cache` (ขั้น 3) บอกว่าคำตอบมาจากไหน:
+
+| ค่า | ความหมาย |
+|---|---|
+| `HIT` | ได้จาก Redis ไม่ได้อ่าน MongoDB |
+| `MISS` | ไม่มีใน Redis (หรือค่าใน Redis เสียรูป) อ่าน MongoDB แล้วเก็บลง Redis ให้ครั้งต่อไป |
+| `BYPASS` | cache ปิด (`REDIS_ADDR` ว่าง) หรือ Redis error/timeout อ่าน MongoDB อย่างเดียว ไม่เขียน Redis |
+
+- 200 และ 404 มี header นี้ ส่วน 400 และ 500 ไม่มี
+- 404 ไม่ถูกเก็บลง Redis (ครั้งต่อไปจึงอ่าน MongoDB อีก)
+- ถ้าเขียน Redis ไม่สำเร็จหลังอ่าน MongoDB ได้แล้ว ยังตอบ 200 และ `MISS` ตามปกติ แล้ว log ระดับ warn
+- Redis ล่มต้องไม่ทำให้ GET ล้ม: ตอบจาก MongoDB ด้วย `BYPASS`
+
 ```json
 {
   "id": "6743a1f0c2b9e4a1d0f3b2c1",
@@ -90,7 +104,8 @@ Request body:
 
 #### `GET /readyz`: พร้อมรับงานไหม (readiness)
 
-ping MongoDB ภายในเวลา `DB_TIMEOUT`
+ping MongoDB ภายในเวลา `DB_TIMEOUT` **ไม่เช็ก Redis**
+เหตุผล: Redis เป็นแค่ cache ถ้า Redis ล่ม API ยังตอบจาก MongoDB ได้ จึงไม่ควรถูกถอดออกจากการรับงาน
 
 | รหัส | ความหมาย |
 |---|---|
@@ -148,7 +163,11 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
 | `DB_TIMEOUT` | ไม่ต้อง | `3s` | เวลาสูงสุดของการเรียกฐานข้อมูลแต่ละครั้ง |
 | `SHUTDOWN_TIMEOUT` | ไม่ต้อง | `10s` | เวลาสูงสุดที่รอ request ค้างให้จบตอนปิดโปรแกรม |
 | `MONGO_TEST_URI` | เฉพาะตอนรัน integration test | – | ถ้าไม่ตั้ง integration test จะข้าม (skip) |
-| `REDIS_ADDR` | ขั้น 3 | – | ยังไม่ใช้ในขั้น 1 |
+| `REDIS_ADDR` | ไม่ต้อง | ว่าง | `host:port` ของ Redis ถ้าว่าง cache ปิด (ทุก GET เป็น `BYPASS`) |
+| `REDIS_PASSWORD` | ไม่ต้อง | ว่าง | รหัสผ่านของ Redis (`requirepass`) |
+| `REDIS_TIMEOUT` | ไม่ต้อง | `200ms` | เวลาสูงสุดของการเรียก Redis แต่ละครั้ง (เลือกเอง ไม่ได้วัด) |
+| `CACHE_TTL` | ไม่ต้อง | `30s` | อายุของ order ใน Redis (เลือกเอง ไม่ได้วัด) |
+| `REDIS_TEST_ADDR`, `REDIS_TEST_PASSWORD` | เฉพาะตอนรัน integration test ของ Redis | – | ถ้าไม่ตั้ง `REDIS_TEST_ADDR` เทสต์จะ skip |
 | `KAFKA_BROKERS` | ขั้น 4 | – | ยังไม่ใช้ในขั้น 1 |
 
 ค่าลับ (รหัสผ่าน) เก็บใน `.env` ซึ่ง git ไม่ติดตาม (อยู่ใน `.gitignore`)
@@ -156,7 +175,29 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
 
 ---
 
-## รันทั้งระบบด้วย docker compose (ขั้น 2)
+## Cache ของ `GET /orders/{id}` (ขั้น 3)
+
+รูปแบบ cache-aside: handler ถาม Redis ก่อน ถ้าไม่มีจึงอ่าน MongoDB แล้วเขียนลง Redis
+MongoDB เป็นข้อมูลหลักเสมอ ส่วน Redis เก็บสำเนาชั่วคราว
+
+- key: `order:v1:<id>` (`v1` คือรุ่นของรูปแบบค่า ถ้าเปลี่ยนรูปแบบจะเปลี่ยน prefix แทนการอ่านค่าเก่าผิด)
+- ค่า: JSON ของ order (field เดียวกับ response) หมดอายุตาม `CACHE_TTL`
+- ค่าที่ decode ไม่ได้ ถือเป็น `MISS` แล้วถูกเขียนทับด้วยค่าจาก MongoDB
+- Redis ตั้งเป็น cache ล้วน: ไม่มี persistence (`--save ""`, `--appendonly no`) และ `--maxmemory 64mb` กับ `allkeys-lru`
+
+### ช่องว่างของ cache เก่า (stale cache)
+
+ถ้าข้อมูลใน MongoDB เปลี่ยน แต่ key ใน Redis ยังไม่หมดอายุ `GET` จะเห็นค่าเก่าได้นานสูงสุด `CACHE_TTL`
+- ขั้น 3 ยังไม่มี endpoint ที่แก้ order ช่องว่างนี้จึงเกิดเมื่อแก้ MongoDB ตรงๆ เท่านั้น (ดู walkthrough-3 ข้อ 4.5)
+- ขั้น 4 worker จะเปลี่ยน `pending` เป็น `processed` แล้วลบ key แต่ยังมีช่องว่าง 2 แบบ:
+  1. **race:** request A ไม่เจอใน cache แล้วอ่าน `pending` จาก MongoDB → worker อัปเดตเป็น `processed` และลบ key →
+     A เขียน `pending` ลง Redis ทีหลัง ผลคือค่าเก่าค้างได้นานสูงสุด `CACHE_TTL`
+  2. **ลบ key ไม่สำเร็จ:** ถ้า Redis ล่มหรือ timeout ตอน worker ลบ key ค่าเก่าค้างได้นานสูงสุด `CACHE_TTL`
+- TTL จึงเป็นเพดานของความเก่า ยิ่ง TTL สั้น ค่าเก่าค้างสั้น แต่ request ไปถึง MongoDB บ่อยขึ้น
+
+---
+
+## รันทั้งระบบด้วย docker compose (ขั้น 2–3)
 
 ต้องมี Docker Desktop ที่เปิดอยู่ และไฟล์ `.env` (copy จาก `.env.example` แล้วแก้ค่า บันทึกเป็น LF)
 compose อ่าน `.env` ข้าง `compose.yaml` เองเพื่อแทนค่า `${...}` และไม่ส่งไฟล์นี้ทั้งไฟล์เข้า container
@@ -164,7 +205,12 @@ compose อ่าน `.env` ข้าง `compose.yaml` เองเพื่อ
 | บริการ | อิมเมจ | พอร์ตบนเครื่อง | memory limit |
 |---|---|---|---|
 | `mongo` | `mongo:9.0.8-resolute` (`--wiredTigerCacheSizeGB 0.5`) | `127.0.0.1:27017` | `1g` |
-| `orders-api` | build จาก `Dockerfile` (distroless, ผู้ใช้ uid 65532) | `127.0.0.1:8080` | `31m` |
+| `redis` | `redis:8.12.0-trixie` (ไม่มี persistence, `maxmemory 64mb`, `allkeys-lru`, มีรหัสผ่าน) | `127.0.0.1:6379` | `128m` |
+| `orders-api` | build จาก `Dockerfile` (distroless, ผู้ใช้ uid 65532) แท็ก `step3` | `127.0.0.1:8080` | `31m` |
+
+ขั้น 3 ต้องเพิ่ม `REDIS_PASSWORD` (ตัวอักษรและตัวเลขเท่านั้น) ใน `.env`
+ถ้าไม่มี **ทุกคำสั่ง** `docker compose` (รวม `ps`, `logs`, `exec`, `down`) จะหยุดด้วย
+`required variable REDIS_PASSWORD is missing a value`
 
 คำสั่ง (PowerShell ที่โฟลเดอร์โปรเจกต์):
 
@@ -174,11 +220,16 @@ docker compose up -d --build --wait
 docker compose ps
 docker compose logs orders-api
 docker compose exec mongo mongosh -u <ชื่อผู้ใช้> -p --authenticationDatabase admin orders
+docker compose exec redis redis-cli   # รหัสมาจาก REDISCLI_AUTH ใน container ไม่ต้องพิมพ์
 docker compose down               # ลบ container และ network ข้อมูลยังอยู่ใน volume
 docker compose down -v            # ลบ volume ด้วย ข้อมูลหายหมด
 ```
 
 - `orders-api` เริ่มหลังจาก healthcheck ของ `mongo` ผ่านแล้วเท่านั้น (`depends_on: condition: service_healthy`)
+  แต่รอ `redis` แค่ให้ container เริ่ม (`service_started`) เพราะ API ทำงานได้โดยไม่มี cache
+- healthcheck ของ `redis` คือ `redis-cli -e ping` โดยรหัสผ่านมาจาก env `REDISCLI_AUTH`
+  ต้องมี `-e` เพราะถ้าไม่มี `redis-cli` จะ exit 0 แม้ได้ `NOAUTH`/`WRONGPASS` (ทดสอบกับ 8.12.0 เมื่อ 2026-12-02)
+- ใน compose `orders-api` ต่อ Redis ที่ `redis:6379` ส่วน `REDIS_ADDR` ใน `.env` (`127.0.0.1:6379`) ใช้กับ `go run`
 - ใน compose `orders-api` ต่อ MongoDB ที่ `mongo:27017` โดย `compose.yaml` ประกอบ `MONGO_URI` จาก `MONGO_INITDB_ROOT_*`
   ส่วน `MONGO_URI` ใน `.env` (ที่ชี้ `127.0.0.1`) ใช้เฉพาะตอนรัน `go run` บนเครื่อง
 - ข้อมูล MongoDB อยู่ใน named volume `order-tracker_mongo-data`
@@ -204,6 +255,16 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
 - **เปลี่ยนรหัสผ่านหลังเริ่มครั้งแรกแล้วไม่มีผล:** image สร้างผู้ใช้ root เฉพาะตอน `/data/db` ว่าง
   ถ้าแก้รหัสใน `.env` ทีหลัง `orders-api` จะใช้รหัสใหม่ แต่ MongoDB ยังใช้รหัสเดิม ผลคือ auth fail
   ทางแก้ในตอนนี้คือ `docker compose down -v` ซึ่ง**ลบข้อมูลทั้งหมด**
+- **รหัสผ่าน Redis มองเห็นได้:** `compose.yaml` ส่งรหัสเป็นอาร์กิวเมนต์ `--requirepass` ของ `redis-server`
+  (อยู่ใน command line ของ container) เป็น `REDISCLI_AUTH` ใน env ของ `redis` และเป็น `REDIS_PASSWORD` ใน env ของ `orders-api`
+  ใครที่สั่ง `docker inspect` ได้จะเห็นรหัส เป็นข้อจำกัดแบบเดียวกับ MongoDB ด้านบน
+  ใน Redis ผู้ที่ login แล้วยังอ่านรหัสได้ด้วย `CONFIG GET requirepass`
+- **ค่าเก่าใน cache ค้างได้นานสูงสุด `CACHE_TTL`:** ดูหัวข้อ "ช่องว่างของ cache เก่า" ขั้น 4 ยังมี race ระหว่าง API กับ worker
+- **Redis ล่มทำให้ GET ช้าลงประมาณ `REDIS_TIMEOUT`:** วัดได้ประมาณ 0.21s ต่อ GET ตอน `docker compose stop redis` (2026-12-02)
+  ยังไม่มี circuit breaker ทุก request จึงรอ timeout ทุกครั้งจนกว่า Redis กลับมา
+- **ไม่ cache 404 และไม่กัน cache stampede:** id ที่ไม่มีจริง และหลาย request ที่พลาด cache พร้อมกัน ไปถึง MongoDB ทุกครั้ง
+- **ค่าของขั้น 3 ที่เลือกเอง ไม่ได้วัด:** `CACHE_TTL=30s`, `REDIS_TIMEOUT=200ms`, `maxmemory 64mb`, `mem_limit 128m` ของ redis
+  ผลวัดครั้งแรก (1,000 order, GET 3,000 ครั้ง) อยู่ใน walkthrough-3 ข้อ 4.8 ยังไม่ได้ปรับค่าตามผลวัด
 - **`orders-api` ไม่มี healthcheck ใน compose:** อิมเมจ distroless ไม่มี shell, curl หรือ wget
   `docker compose ps` จึงไม่แสดง `(healthy)` ของ api ให้ดู log หรือยิง `/healthz`, `/readyz` เอง (ขั้น 5 จะใช้ probe ของ Kubernetes)
 - **อิมเมจ distroless ปักด้วย digest:** distroless ไม่มีแท็กเวอร์ชัน อิมเมจจึงไม่ได้ security update เอง
