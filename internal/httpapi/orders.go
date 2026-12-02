@@ -106,6 +106,15 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) (status int
 	return 0, "", ""
 }
 
+// Values of the X-Cache response header of GET /orders/{id}.
+const (
+	cacheHit    = "HIT"    // answered from Redis
+	cacheMiss   = "MISS"   // not in Redis (or a bad value), answered from MongoDB
+	cacheBypass = "BYPASS" // cache off or Redis failed, answered from MongoDB
+)
+
+// getOrder uses the cache-aside pattern: look in the cache first, on a miss
+// read MongoDB and put the result in the cache for the next request.
 func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !order.ValidID(id) {
@@ -113,8 +122,27 @@ func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	found, err := a.repo.Get(r.Context(), id)
+	cacheStatus := cacheBypass
+	if a.cache != nil {
+		cached, found, err := a.cache.Get(r.Context(), id)
+		switch {
+		case err != nil:
+			// Redis is down or slow. Read MongoDB and skip Set, which would
+			// most likely fail too and add another timeout to this request.
+			a.logger.Warn("cache get failed, reading database", "id", id, "error", err)
+		case found:
+			w.Header().Set("X-Cache", cacheHit)
+			writeJSON(w, http.StatusOK, toOrderResponse(cached))
+			return
+		default:
+			cacheStatus = cacheMiss
+		}
+	}
+
+	loaded, err := a.repo.Get(r.Context(), id)
 	if errors.Is(err, order.ErrNotFound) {
+		// 404 is not cached (decision D4).
+		w.Header().Set("X-Cache", cacheStatus)
 		writeError(w, http.StatusNotFound, "not_found", "order not found")
 		return
 	}
@@ -122,7 +150,16 @@ func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, "load order", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toOrderResponse(found))
+
+	if cacheStatus == cacheMiss {
+		// The client still gets the order when Set fails; the next request
+		// is simply another MISS.
+		if err := a.cache.Set(r.Context(), loaded); err != nil {
+			a.logger.Warn("cache set failed", "id", id, "error", err)
+		}
+	}
+	w.Header().Set("X-Cache", cacheStatus)
+	writeJSON(w, http.StatusOK, toOrderResponse(loaded))
 }
 
 func toOrderResponse(o order.Order) orderResponse {

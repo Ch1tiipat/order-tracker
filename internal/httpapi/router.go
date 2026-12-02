@@ -24,17 +24,29 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// OrderCache keeps short-lived copies of orders for GET /orders/{id}.
+// MongoDB (Repository) stays the source of truth.
+type OrderCache interface {
+	// Get returns found=false when the order is not cached. An error means
+	// the cache itself failed; the handler then reads the Repository instead.
+	Get(ctx context.Context, id string) (o order.Order, found bool, err error)
+	// Set stores o until the cache TTL ends.
+	Set(ctx context.Context, o order.Order) error
+}
+
 // API groups the dependencies the handlers share.
 type API struct {
 	repo   Repository
 	pinger Pinger
+	cache  OrderCache // nil means the cache is off
 	logger *slog.Logger
 	now    func() time.Time
 }
 
-// New creates an API. now is passed in so tests can control the clock.
-func New(repo Repository, pinger Pinger, logger *slog.Logger, now func() time.Time) *API {
-	return &API{repo: repo, pinger: pinger, logger: logger, now: now}
+// New creates an API. cache may be nil to run without a cache.
+// now is passed in so tests can control the clock.
+func New(repo Repository, pinger Pinger, cache OrderCache, logger *slog.Logger, now func() time.Time) *API {
+	return &API{repo: repo, pinger: pinger, cache: cache, logger: logger, now: now}
 }
 
 // Routes returns a router with every endpoint registered.
@@ -55,7 +67,8 @@ func (a *API) healthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 // readyz reports whether the database answers, so traffic is only sent
-// to an instance that can actually serve it.
+// to an instance that can actually serve it. It does not check Redis: the
+// API still answers from MongoDB when Redis is down (owner's decision F1).
 func (a *API) readyz(w http.ResponseWriter, r *http.Request) {
 	if err := a.pinger.Ping(r.Context()); err != nil {
 		a.logger.Warn("readiness check failed", "error", err)
