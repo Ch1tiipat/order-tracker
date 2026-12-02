@@ -11,12 +11,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"order-tracker/internal/config"
 	"order-tracker/internal/httpapi"
 	"order-tracker/internal/mongorepo"
+	"order-tracker/internal/rediscache"
 )
 
 func main() {
@@ -46,7 +48,20 @@ func run(logger *slog.Logger) error {
 	}
 	repo := mongorepo.New(client, cfg.MongoDB, cfg.DBTimeout)
 
-	api := httpapi.New(repo, repo, logger, time.Now)
+	// The cache is optional. The interface variable stays nil when REDIS_ADDR
+	// is empty, so the handler answers every GET from MongoDB (X-Cache: BYPASS).
+	// NewClient does not connect either: if Redis is down the API still starts.
+	var cache httpapi.OrderCache
+	var redisClient *redis.Client
+	if cfg.RedisAddr != "" {
+		redisClient = rediscache.NewClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisTimeout)
+		cache = rediscache.New(redisClient, logger, rediscache.DefaultKeyPrefix, cfg.CacheTTL, cfg.RedisTimeout)
+		logger.Info("order cache enabled", "redisAddr", cfg.RedisAddr, "ttl", cfg.CacheTTL.String())
+	} else {
+		logger.Warn("REDIS_ADDR is empty, order cache disabled")
+	}
+
+	api := httpapi.New(repo, repo, cache, logger, time.Now)
 	server := &http.Server{
 		Addr:    cfg.HTTPAddr,
 		Handler: api.Routes(),
@@ -66,6 +81,7 @@ func run(logger *slog.Logger) error {
 	select {
 	case err := <-serverErr:
 		// The server stopped by itself, for example because the port is in use.
+		closeRedis(redisClient)
 		_ = client.Disconnect(context.Background())
 		return err
 	case <-ctx.Done():
@@ -74,13 +90,14 @@ func run(logger *slog.Logger) error {
 
 	// Graceful shutdown: stop accepting new connections and wait for
 	// in-flight requests to finish, but never longer than ShutdownTimeout.
-	// MongoDB is closed last, because in-flight requests may still use it.
+	// Redis and MongoDB are closed last, because in-flight requests may still use them.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if err := <-serverErr; !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
 		shutdownErr = err
 	}
+	closeRedis(redisClient)
 	if err := client.Disconnect(shutdownCtx); err != nil && shutdownErr == nil {
 		shutdownErr = err
 	}
@@ -89,4 +106,12 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("orders-api stopped cleanly")
 	return nil
+}
+
+// closeRedis closes the Redis connection pool. A close error only means
+// connections were already broken, so it does not fail the shutdown.
+func closeRedis(c *redis.Client) {
+	if c != nil {
+		_ = c.Close()
+	}
 }

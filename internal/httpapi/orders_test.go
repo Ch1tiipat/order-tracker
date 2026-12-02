@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"order-tracker/internal/order"
 )
@@ -160,5 +161,118 @@ func TestWrongMethodReturns405(t *testing.T) {
 	}
 	if allow := rec.Header().Get("Allow"); allow != "POST" {
 		t.Errorf("Allow = %q, want %q", allow, "POST")
+	}
+}
+
+// getWithCache creates one order, then returns a handler that uses cache,
+// the repo and the new order id.
+func getWithCache(t *testing.T, cache *fakeCache) (http.Handler, *fakeRepo, string) {
+	t.Helper()
+	repo := newFakeRepo()
+	handler := New(repo, repo, cache, quietLogger(), func() time.Time { return fixedNow }).Routes()
+	created := postOrder(t, handler, "application/json", validBody)
+	var body createOrderResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	return handler, repo, body.ID
+}
+
+func getOrderRequest(handler http.Handler, id string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/orders/"+id, nil))
+	return rec
+}
+
+func TestGetOrderMissThenHit(t *testing.T) {
+	cache := newFakeCache()
+	handler, repo, id := getWithCache(t, cache)
+
+	first := getOrderRequest(handler, id)
+	if first.Code != http.StatusOK || first.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("first GET: status=%d X-Cache=%q, want 200 MISS", first.Code, first.Header().Get("X-Cache"))
+	}
+	if cache.setCalls != 1 {
+		t.Errorf("Set calls after MISS = %d, want 1", cache.setCalls)
+	}
+
+	second := getOrderRequest(handler, id)
+	if second.Code != http.StatusOK || second.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("second GET: status=%d X-Cache=%q, want 200 HIT", second.Code, second.Header().Get("X-Cache"))
+	}
+	if repo.getCalls != 1 {
+		t.Errorf("database Get calls = %d, want 1 (the HIT must not read the database)", repo.getCalls)
+	}
+	if first.Body.String() != second.Body.String() {
+		t.Errorf("HIT body = %s, want the MISS body %s", second.Body.String(), first.Body.String())
+	}
+}
+
+func TestGetOrderCacheGetErrorBypassesCache(t *testing.T) {
+	cache := newFakeCache()
+	cache.getErr = errors.New("redis: connection refused")
+	handler, _, id := getWithCache(t, cache)
+
+	rec := getOrderRequest(handler, id)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Cache") != "BYPASS" {
+		t.Fatalf("status=%d X-Cache=%q, want 200 BYPASS", rec.Code, rec.Header().Get("X-Cache"))
+	}
+	if cache.setCalls != 0 {
+		t.Errorf("Set calls = %d, want 0 (skip Set when Get already failed)", cache.setCalls)
+	}
+}
+
+func TestGetOrderCacheSetErrorStillMiss(t *testing.T) {
+	cache := newFakeCache()
+	cache.setErr = errors.New("redis: i/o timeout")
+	handler, _, id := getWithCache(t, cache)
+
+	rec := getOrderRequest(handler, id)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("status=%d X-Cache=%q, want 200 MISS", rec.Code, rec.Header().Get("X-Cache"))
+	}
+}
+
+func TestGetOrderWithoutCacheIsBypass(t *testing.T) {
+	repo := newFakeRepo()
+	handler := newTestAPI(repo) // cache is nil
+	created := postOrder(t, handler, "application/json", validBody)
+	var body createOrderResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+
+	rec := getOrderRequest(handler, body.ID)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Cache") != "BYPASS" {
+		t.Fatalf("status=%d X-Cache=%q, want 200 BYPASS", rec.Code, rec.Header().Get("X-Cache"))
+	}
+}
+
+func TestGetOrderNotFoundIsNotCached(t *testing.T) {
+	cache := newFakeCache()
+	handler, _, _ := getWithCache(t, cache)
+
+	rec := getOrderRequest(handler, "ffffffffffffffffffffffff")
+	if rec.Code != http.StatusNotFound || rec.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("status=%d X-Cache=%q, want 404 MISS", rec.Code, rec.Header().Get("X-Cache"))
+	}
+	if cache.setCalls != 0 {
+		t.Errorf("Set calls = %d, want 0 (404 is not cached)", cache.setCalls)
+	}
+}
+
+func TestGetOrderNoXCacheOn400And500(t *testing.T) {
+	cache := newFakeCache()
+	handler, repo, id := getWithCache(t, cache)
+
+	bad := getOrderRequest(handler, "not-an-id")
+	if bad.Code != http.StatusBadRequest || bad.Header().Get("X-Cache") != "" {
+		t.Errorf("400: status=%d X-Cache=%q, want 400 and no header", bad.Code, bad.Header().Get("X-Cache"))
+	}
+
+	repo.err = errors.New("mongo down")
+	failed := getOrderRequest(handler, id)
+	if failed.Code != http.StatusInternalServerError || failed.Header().Get("X-Cache") != "" {
+		t.Errorf("500: status=%d X-Cache=%q, want 500 and no header", failed.Code, failed.Header().Get("X-Cache"))
 	}
 }

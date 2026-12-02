@@ -1,4 +1,4 @@
-# Order Tracker, step 2: MongoDB + orders-api.
+# Order Tracker, step 3: MongoDB + Redis (cache) + orders-api.
 # Values in ${...} come from the .env file next to this file (never committed).
 # ${VAR:?message} stops "docker compose" with the message if VAR is unset or empty.
 
@@ -27,9 +27,51 @@ services:
       start_period: 30s
       start_interval: 2s
 
+  redis:
+    image: redis:8.12.0-trixie
+    # Arguments go to redis-server (the image's default command).
+    # This Redis is only a cache, so:
+    #   --save "" and --appendonly no: no persistence (no RDB, no AOF), no volume.
+    #   --maxmemory 64mb + allkeys-lru: when full, evict the least recently used
+    #     keys instead of growing until mem_limit kills the container.
+    #     64mb is chosen by the owner, not measured.
+    #   --requirepass: same pattern as mongo, the value comes from .env.
+    #     It ends up in the container's command line (see Known limitations).
+    # The password must be letters and digits only.
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    environment:
+      # redis-cli reads the password from this variable, so the healthcheck
+      # command does not need -a <password> on its command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:6379:6379"
+    # Starting value chosen by the owner (2 x maxmemory), not measured.
+    mem_limit: 128m
+    healthcheck:
+      # The redis image defines no healthcheck of its own.
+      # -e is required: without it redis-cli exits 0 even when the reply is
+      # an error such as NOAUTH or WRONGPASS (tested on 8.12.0, 2026-12-02).
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+      start_interval: 2s
+
   orders-api:
     build: .
-    image: order-tracker/orders-api:step2
+    image: order-tracker/orders-api:step3
     # No env_file here on purpose: MONGO_URI in .env points to 127.0.0.1, which
     # inside this container means the container itself, not MongoDB.
     environment:
@@ -38,12 +80,20 @@ services:
       # The password must not contain @ : / ? # [ ] % because it is not URL-encoded here.
       MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:?set MONGO_INITDB_ROOT_USERNAME in .env}:${MONGO_INITDB_ROOT_PASSWORD:?set MONGO_INITDB_ROOT_PASSWORD in .env}@mongo:27017/?authSource=admin
       MONGO_DB: ${MONGO_DB:-orders}
+      # Service name and container port, like MONGO_URI above. REDIS_ADDR in
+      # .env (127.0.0.1:6379) is only for go run on the host.
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
       mongo:
         # Wait until the mongo healthcheck passes, not only until it starts.
         condition: service_healthy
+      redis:
+        # Only wait for the container to start, not for the healthcheck:
+        # the cache is optional and the API serves from MongoDB without it.
+        condition: service_started
     # Longer than the API's SHUTDOWN_TIMEOUT (10s), so the API can finish
     # in-flight requests before Docker sends SIGKILL.
     stop_grace_period: 15s

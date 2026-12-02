@@ -27,6 +27,15 @@ func TestLoadUsesDefaults(t *testing.T) {
 	if cfg.ShutdownTimeout != 10*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 10s", cfg.ShutdownTimeout)
 	}
+	if cfg.RedisAddr != "" {
+		t.Errorf("RedisAddr = %q, want empty (cache off)", cfg.RedisAddr)
+	}
+	if cfg.RedisTimeout != 200*time.Millisecond {
+		t.Errorf("RedisTimeout = %v, want 200ms", cfg.RedisTimeout)
+	}
+	if cfg.CacheTTL != 30*time.Second {
+		t.Errorf("CacheTTL = %v, want 30s", cfg.CacheTTL)
+	}
 }
 
 func TestLoadReadsValues(t *testing.T) {
@@ -36,6 +45,10 @@ func TestLoadReadsValues(t *testing.T) {
 		"HTTP_ADDR":        "127.0.0.1:9000",
 		"DB_TIMEOUT":       "500ms",
 		"SHUTDOWN_TIMEOUT": "2s",
+		"REDIS_ADDR":       "127.0.0.1:6379",
+		"REDIS_PASSWORD":   "example",
+		"REDIS_TIMEOUT":    "100ms",
+		"CACHE_TTL":        "1m",
 	}))
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
@@ -46,6 +59,12 @@ func TestLoadReadsValues(t *testing.T) {
 	if cfg.DBTimeout != 500*time.Millisecond || cfg.ShutdownTimeout != 2*time.Second {
 		t.Errorf("got DBTimeout=%v ShutdownTimeout=%v", cfg.DBTimeout, cfg.ShutdownTimeout)
 	}
+	if cfg.RedisAddr != "127.0.0.1:6379" || cfg.RedisPassword != "example" {
+		t.Errorf("got RedisAddr=%q, RedisPassword set=%v", cfg.RedisAddr, cfg.RedisPassword != "")
+	}
+	if cfg.RedisTimeout != 100*time.Millisecond || cfg.CacheTTL != time.Minute {
+		t.Errorf("got RedisTimeout=%v CacheTTL=%v", cfg.RedisTimeout, cfg.CacheTTL)
+	}
 }
 
 func TestLoadRejectsBadValues(t *testing.T) {
@@ -54,6 +73,8 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"unparsable timeout": {"MONGO_URI": "mongodb://example", "DB_TIMEOUT": "three seconds"},
 		"zero timeout":       {"MONGO_URI": "mongodb://example", "DB_TIMEOUT": "0s"},
 		"negative shutdown":  {"MONGO_URI": "mongodb://example", "SHUTDOWN_TIMEOUT": "-1s"},
+		"zero cache TTL":     {"MONGO_URI": "mongodb://example", "CACHE_TTL": "0s"},
+		"bad redis timeout":  {"MONGO_URI": "mongodb://example", "REDIS_TIMEOUT": "fast"},
 	}
 	for name, env := range tests {
 		t.Run(name, func(t *testing.T) {
