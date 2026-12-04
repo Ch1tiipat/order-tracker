@@ -250,7 +250,7 @@ compose อ่าน `.env` ข้าง `compose.yaml` เองเพื่อ
 |---|---|---|---|
 | `mongo` | `mongo:9.0.8-resolute` (`--wiredTigerCacheSizeGB 0.5`) | `127.0.0.1:27017` | `1g` |
 | `redis` | `redis:8.12.0-trixie` (ไม่มี persistence, `maxmemory 64mb`, `allkeys-lru`, มีรหัสผ่าน) | `127.0.0.1:6379` | `128m` |
-| `kafka` | `apache/kafka:4.4.0` (KRaft โหนดเดียว, heap `-Xmx512m -Xms512m`) | `127.0.0.1:9092` | `1536m` (ค่าเริ่มของเจ้าของ รอปรับ) |
+| `kafka` | `apache/kafka:4.4.0` (KRaft โหนดเดียว, heap `-Xmx512m -Xms512m`) | `127.0.0.1:9092` | `1g` (เจ้าของเลือกหลังวัดครั้งแรก เท่ากับ mongo) |
 | `kafka-init` | `apache/kafka:4.4.0` สร้าง topic `orders.created` แล้วจบ (Exited 0) | – | `368m` |
 | `orders-api` | build จาก `Dockerfile` target `api` (distroless, ผู้ใช้ uid 65532) แท็ก `step4` | `127.0.0.1:8080` | `35m` |
 | `orders-worker` | build จาก `Dockerfile` target `worker` แท็ก `step4` | `127.0.0.1:8081` (health) | `33m` |
@@ -327,7 +327,8 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
   ข้อความถัดไปใน partition เดียวกันจึงต้องรอจนกว่า MongoDB กลับมา
 - **Kafka ไม่มีการยืนยันตัวตนและไม่เข้ารหัส (PLAINTEXT):** ผูกพอร์ตไว้ที่ `127.0.0.1` เท่านั้น
   โปรแกรมใดบนเครื่องนี้ก็ส่งหรืออ่าน event ได้
-- **`kafka` ใช้ `mem_limit 1536m` ซึ่งเป็นค่าเริ่มของเจ้าของ:** วัดครั้งแรกได้ peak 542 MiB (walkthrough-4 ข้อ 4.10) ยังไม่ได้ปรับ
+- **`kafka` ใช้ `mem_limit 1g` ซึ่งยังไม่ได้วัดซ้ำ:** วัดครั้งแรก (limit 1536m) ได้ peak 542 MiB (walkthrough-4 ข้อ 4.10)
+  เจ้าของเลือก 1g เท่ากับ mongo ต้องวัดซ้ำและตรวจ `OOMKilled` ด้วย limit นี้
 - **healthcheck ของ `kafka` เปิด JVM ใหม่ทุก 15 วินาที:** ใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว นับรวมใน limit ของ `kafka`
 - **`orders-worker` ไม่มี healthcheck ใน compose:** เหตุผลเดียวกับ `orders-api` (distroless) ดูได้จาก `curl.exe http://127.0.0.1:8081/readyz`
 - **รหัสผ่าน MongoDB มองเห็นได้ผ่าน `docker inspect`:** ขั้น 1 ส่งรหัสด้วย `docker run --env-file .env`

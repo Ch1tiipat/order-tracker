@@ -112,11 +112,12 @@ services:
     volumes:
       # Unprocessed events survive "docker compose down" (decision D7-B).
       - kafka-data:/var/lib/kafka/data
-    # Owner's starting value for the first measurement (heap 512m + JVM
-    # memory outside the heap). First measurement (2026-12-04): 413MiB idle,
-    # 435MiB after 1,000 events, about +100MiB while the healthcheck JVM runs,
-    # cgroup memory.peak 542MiB. Not adjusted yet: the owner picks the new value.
-    mem_limit: 1536m
+    # First measurement with the owner's start value 1536m (2026-12-04):
+    # 413MiB idle, 435MiB after 1,000 events, about +100MiB while the
+    # healthcheck JVM runs, cgroup memory.peak 542MiB.
+    # Owner's choice after that measurement: 1g, the same as mongo.
+    # The owner re-measures with this limit and checks OOMKilled.
+    mem_limit: 1g
     healthcheck:
       # The image has no healthcheck. This asks the broker for its API
       # versions over the protocol, so it proves the broker answers.

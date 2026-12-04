@@ -338,7 +338,7 @@ foreach ($c in "order-tracker-kafka-1","order-tracker-orders-api-1","order-track
 
 | บริการ | ว่าง | หลัง 1,000 event | limit |
 |---|---|---|---|
-| kafka | 412.8 MiB | 434.8 MiB (ระหว่าง healthcheck ขึ้นไป ~534 MiB) | 1536m |
+| kafka | 412.8 MiB | 434.8 MiB (ระหว่าง healthcheck ขึ้นไป ~534 MiB) | 1536m ตอนวัด (ตอนนี้ 1g) |
 | orders-api | 7.512 MiB | 8.73 MiB | 35m (= 4 × 8.73) |
 | orders-worker | 5.754 MiB | 8.227 MiB | 33m (= 4 × 8.227) |
 | mongo | 320.5 MiB | 321.9 MiB | 1g |
@@ -360,7 +360,8 @@ foreach ($c in "order-tracker-kafka-1","order-tracker-orders-api-1","order-track
 - JVM สั้นๆ ไม่ได้ใช้ heap ที่จองไว้ (`-Xms`) ทั้งหมด แต่ใช้ `env -u` ไว้ก่อนเพื่อตัดความเสี่ยง
 - การสุ่มอ่านทุก 0.1s อาจพลาดค่าสูงสุดจริงได้
 
-**limit ของ kafka ยังเป็น 1536m ตามค่าเริ่มของเจ้าของ** เจ้าของต้องเลือกค่าใหม่จากตัวเลขนี้
+**limit ของ kafka:** ตารางนี้วัดตอน limit เป็น 1536m หลังวัดเจ้าของเลือก `1g` (เท่ากับ mongo)
+ให้รันคำสั่งข้อนี้ซ้ำด้วย limit 1g แล้วดูว่า `docker stats` แสดง `/ 1GiB` และ `OOMKilled=false Restarts=0`
 
 ### 4.11 เทสต์
 ```powershell
