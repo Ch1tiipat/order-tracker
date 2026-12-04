@@ -54,6 +54,23 @@ func (f *fakeRepo) Ping(_ context.Context) error {
 	return f.err
 }
 
+// fakePublisher records every PublishOrderCreated call.
+// Set err to act like Kafka being down.
+type fakePublisher struct {
+	mu        sync.Mutex
+	published []order.Order
+	ctxErrs   []error // ctx.Err() seen at each call, to check cancellation
+	err       error
+}
+
+func (f *fakePublisher) PublishOrderCreated(ctx context.Context, o order.Order) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.published = append(f.published, o)
+	f.ctxErrs = append(f.ctxErrs, ctx.Err())
+	return f.err
+}
+
 // fakeCache is an in-memory OrderCache for handler tests.
 // Set getErr to act like Redis being down for reads, setErr for writes.
 type fakeCache struct {

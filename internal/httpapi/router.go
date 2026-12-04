@@ -34,19 +34,26 @@ type OrderCache interface {
 	Set(ctx context.Context, o order.Order) error
 }
 
-// API groups the dependencies the handlers share.
-type API struct {
-	repo   Repository
-	pinger Pinger
-	cache  OrderCache // nil means the cache is off
-	logger *slog.Logger
-	now    func() time.Time
+// EventPublisher sends the orders.created event after an order is saved.
+type EventPublisher interface {
+	// PublishOrderCreated sends the event of a saved order (o.ID is set).
+	PublishOrderCreated(ctx context.Context, o order.Order) error
 }
 
-// New creates an API. cache may be nil to run without a cache.
-// now is passed in so tests can control the clock.
-func New(repo Repository, pinger Pinger, cache OrderCache, logger *slog.Logger, now func() time.Time) *API {
-	return &API{repo: repo, pinger: pinger, cache: cache, logger: logger, now: now}
+// API groups the dependencies the handlers share.
+type API struct {
+	repo      Repository
+	pinger    Pinger
+	cache     OrderCache     // nil means the cache is off
+	publisher EventPublisher // nil means events are off
+	logger    *slog.Logger
+	now       func() time.Time
+}
+
+// New creates an API. cache and publisher may be nil to run without a
+// cache or without Kafka. now is passed in so tests can control the clock.
+func New(repo Repository, pinger Pinger, cache OrderCache, publisher EventPublisher, logger *slog.Logger, now func() time.Time) *API {
+	return &API{repo: repo, pinger: pinger, cache: cache, publisher: publisher, logger: logger, now: now}
 }
 
 // Routes returns a router with every endpoint registered.
@@ -69,6 +76,8 @@ func (a *API) healthz(w http.ResponseWriter, _ *http.Request) {
 // readyz reports whether the database answers, so traffic is only sent
 // to an instance that can actually serve it. It does not check Redis: the
 // API still answers from MongoDB when Redis is down (owner's decision F1).
+// It does not check Kafka either: POST still answers 201 when Kafka is
+// down (README policy 4, decision D5).
 func (a *API) readyz(w http.ResponseWriter, r *http.Request) {
 	if err := a.pinger.Ping(r.Context()); err != nil {
 		a.logger.Warn("readiness check failed", "error", err)

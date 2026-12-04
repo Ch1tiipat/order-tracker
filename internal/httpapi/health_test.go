@@ -19,7 +19,7 @@ func quietLogger() *slog.Logger {
 var fixedNow = time.Date(2026, 11, 29, 4, 15, 0, 123_000_000, time.UTC)
 
 func newTestAPI(repo *fakeRepo) http.Handler {
-	return New(repo, repo, nil, quietLogger(), func() time.Time { return fixedNow }).Routes()
+	return New(repo, repo, nil, nil, quietLogger(), func() time.Time { return fixedNow }).Routes()
 }
 
 func TestHealthzReturnsOKEvenWhenDatabaseIsDown(t *testing.T) {

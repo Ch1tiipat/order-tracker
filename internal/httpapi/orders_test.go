@@ -169,7 +169,7 @@ func TestWrongMethodReturns405(t *testing.T) {
 func getWithCache(t *testing.T, cache *fakeCache) (http.Handler, *fakeRepo, string) {
 	t.Helper()
 	repo := newFakeRepo()
-	handler := New(repo, repo, cache, quietLogger(), func() time.Time { return fixedNow }).Routes()
+	handler := New(repo, repo, cache, nil, quietLogger(), func() time.Time { return fixedNow }).Routes()
 	created := postOrder(t, handler, "application/json", validBody)
 	var body createOrderResponse
 	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
