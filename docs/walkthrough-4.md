@@ -87,7 +87,7 @@ Branch: `step-4-kafka` แยกออกมาจาก `chore/gitattributes-go
    - ข้อความที่กำลังทำอยู่ใช้ `WithoutCancel` จึงทำต่อจนจบและ commit ได้
    - ถ้าข้อความนั้นอยู่ระหว่างรอ retry จะออกโดยไม่ commit
 3. `consumer.Close()` แล้ว `healthServer.Shutdown` แล้วปิด Redis แล้ว `Disconnect` MongoDB
-4. log `orders-worker stopped cleanly` วัดได้ประมาณ 3.6s จาก `shutdown signal received` (ข้อ 4.8)
+4. log `orders-worker stopped cleanly` (เวลาที่ใช้ วัดเองในข้อ 4.8)
    ส่วนใหญ่เป็นเวลาที่ `consumer.Close()` ใช้ ผมยังไม่ได้ตรวจในโค้ดของ kafka-go ว่าช่วงนั้นทำอะไร
 
 ### 2.7 `docker compose up -d --wait`
@@ -177,7 +177,10 @@ KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_HOST://127.0.0.1:9092,PLAINTEXT://kafka:19
 ## 4) คำสั่งที่เจ้าของต้องรันเอง และผลที่ควรเห็น
 
 ทุกคำสั่งรันใน **PowerShell 5.1** ที่ `D:\order-tracker` บน branch `step-4-kafka`
-ผลที่ควรเห็นมาจากการรันของผมเมื่อ 2026-12-04 ค่า id และเวลาจะต่างกันได้
+ผลที่ควรเห็นอยู่ที่ `docs/answers/step-4.md` ให้เปิดหลังเขียนคำทำนายและรันเสร็จแล้ว
+
+**README มีผลวัดของขั้นนี้อยู่แล้ว** (นโยบายข้อ 4, ตาราง compose, Known limitations)
+ถ้าอยากทำนายเองจริงๆ ให้ทำนายก่อนเปิดส่วนนั้นของ README
 
 **ก่อนเริ่ม:**
 - ถ้า stack ของขั้น 3 ยังรันอยู่ ให้ `docker compose down` ก่อน และอย่าเปิด kind (RAM)
@@ -186,10 +189,12 @@ KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_HOST://127.0.0.1:9092,PLAINTEXT://kafka:19
 
 ### 4.1 ตรวจไฟล์ และ build
 ```powershell
-docker compose config --quiet
+docker compose config --quiet      # ห้ามรันแบบไม่มี --quiet
 docker compose build
 ```
-ผลที่ควรเห็น: `config` ไม่พิมพ์อะไร และ build ได้ 2 อิมเมจคือ `order-tracker/orders-api:step4` และ `order-tracker/orders-worker:step4`
+**ทำนายก่อนรัน** (`config --quiet` แสดงอะไร? build ได้อิมเมจกี่ตัว ชื่อและแท็กอะไร?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.2 เปิดทั้งระบบ ตรวจ heap และ topic
 ```powershell
@@ -199,13 +204,9 @@ docker compose exec kafka sh -c "ps -o args | grep -o -- '-Xm[xs][0-9]*[mMgG]'"
 docker compose exec kafka env -u KAFKA_HEAP_OPTS /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic orders.created
 curl.exe -s http://127.0.0.1:8081/readyz
 ```
-ผลที่ควรเห็น:
-- `kafka-init: Exited (0)` บริการอื่นเป็น `Up` (mongo, redis, kafka มี `(healthy)`)
-- `-Xmx512m` และ `-Xms512m`
-- `PartitionCount: 3 ReplicationFactor: 1`
-- `{"status":"ready"}`
+**ทำนายก่อนรัน** (STATUS ของ 6 บริการ บริการไหนไม่ใช่ `Up`? `-Xmx`/`-Xms` เป็นค่าอะไร? กี่ partition? `/readyz` ของ worker ตอบอะไร?):
 
-`kafka-topics.sh` อาจพิมพ์ WARNING เรื่องชื่อ topic ที่มี `.` ซึ่งเป็นแค่คำเตือน
+> _(เจ้าของเขียน)_
 
 ### 4.3 ปกติ: POST แล้วได้ processed
 ```powershell
@@ -218,9 +219,9 @@ docker compose logs --since 1m orders-worker | Select-String "order processed"
 ```
 `$id` ในบรรทัดที่ 3–5 มาจากบรรทัด `$id = ...`
 
-ผลที่ควรเห็น:
-- `"status":"processed"` และ `updatedAt` ช้ากว่า `createdAt` ไม่กี่สิบ ms (ผมได้ 29 ms)
-- log มี `"msg":"order processed"` พร้อม `partition`, `offset` และ `orderId`
+**ทำนายก่อนรัน** (`status` เป็นอะไร? `updatedAt` ห่างจาก `createdAt` ประมาณเท่าไร: ms, วินาที, หรือ 3 วินาที? log มี field อะไรบ้าง?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.4 ปิด worker: order ค้าง pending แล้วกลับมาทำต่อ
 ```powershell
@@ -233,10 +234,9 @@ Start-Sleep -Seconds 5
 (curl.exe -s http://127.0.0.1:8080/orders/$id2 | ConvertFrom-Json).status
 docker compose exec kafka env -u KAFKA_HEAP_OPTS /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --group orders-worker
 ```
-ผลที่ควรเห็น:
-- ก่อนเปิด worker: `pending` และ group ไม่มีสมาชิก (`CONSUMER-ID` เป็น `-`)
-- partition ที่ event ลงไปมี `LAG 1`
-- หลังเปิด worker: `processed` ทุก partition มี `LAG 0` และ `CONSUMER-ID` ขึ้นต้นด้วย `orders-worker@`
+**ทำนายก่อนรัน** (`status` ก่อนและหลังเปิด worker? `LAG` ก่อนเปิด worker เป็นเท่าไร กี่ partition ที่ไม่ใช่ 0? คอลัมน์ `CONSUMER-ID` ก่อนและหลัง?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.5 event ซ้ำ: อ่านทุก event ใหม่ตั้งแต่ต้น
 ```powershell
@@ -250,12 +250,11 @@ docker compose logs --since 30s orders-worker | Select-String "outcome"
 ```
 `--reset-offsets` ใช้ได้เฉพาะตอน group ไม่มีสมาชิก จึงต้องหยุด worker ก่อน
 
-ผลที่ควรเห็น:
-- `NEW-OFFSET` เป็น 0 ทุก partition
-- log ทุกบรรทัดเป็น `"outcome":"already processed"`
-- `updatedAt` ก่อนและหลังเท่ากัน
+**ทำนายก่อนรัน** (`NEW-OFFSET` เป็นเท่าไร? `outcome` ใน log เป็นค่าอะไร? `updatedAt` ก่อนและหลังเท่ากันไหม?):
 
-### 4.6 ปิด Kafka: ได้ 201 และ order ค้าง pending
+> _(เจ้าของเขียน)_
+
+### 4.6 ปิด Kafka: POST ยังได้ 201 ไหม
 ```powershell
 docker compose stop kafka
 1..3 | ForEach-Object { curl.exe -s -o NUL -w "code=%{http_code} time=%{time_total}s`n" -X POST http://127.0.0.1:8080/orders -H "Content-Type: application/json" --data-raw $body }
@@ -265,18 +264,13 @@ docker compose start kafka
 Start-Sleep -Seconds 20
 (curl.exe -s http://127.0.0.1:8080/orders/$id3 | ConvertFrom-Json).status
 ```
-ผลที่ควรเห็น:
-- `code=201` ทุกครั้ง เวลาที่ผมวัดได้คือ `2.009s`, `2.011s`, `2.003s`
-  เวลาจริงขึ้นกับว่า kafka-go รู้ตัวเร็วแค่ไหนว่าต่อไม่ได้ ให้วัดเองแล้วจดไว้
-- log ระดับ ERROR พร้อม `orderId` และ `context deadline exceeded`
-- หลังเปิด Kafka: `$id3` ยังเป็น `pending` ตามนโยบายข้อ 4 เพราะไม่มีอะไรส่ง event ซ้ำ
-
-**สิ่งที่ผมเจอ:** ในการทดสอบของผม 1 ใน 4 order ที่ log ว่า "failed" กลายเป็น `processed` ทีหลัง
-เพราะ kafka-go ส่งข้อความนั้นไปหลัง Kafka กลับมา ตรงกับเอกสารที่เขียนว่า "no guarantees made on whether messages were written"
-ตรวจทุก order ที่ log ว่า failed ได้ด้วยคำสั่งนี้:
+ตรวจทุก order ที่ log ว่า failed (รันหลังคำสั่งด้านบน):
 ```powershell
 docker compose logs orders-api | Select-String "publish orders.created failed" | ForEach-Object { if ($_ -match '"orderId":"([0-9a-f]{24})"') { $s = (curl.exe -s http://127.0.0.1:8080/orders/$($Matches[1]) | ConvertFrom-Json).status; "$($Matches[1]) $s" } }
 ```
+**ทำนายก่อนรัน** (`code` และ `time` ของ POST ตอน Kafka ปิด? log เขียน error อะไร? หลังเปิด Kafka ทุก order ที่ log ว่า failed จะเป็น `pending` ทั้งหมดไหม?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.7 stale cache หลัง worker อัปเดต
 ```powershell
@@ -290,11 +284,9 @@ Start-Sleep -Seconds 5
 docker compose exec redis redis-cli EXISTS order:v1:$id4
 curl.exe -s -i http://127.0.0.1:8080/orders/$id4
 ```
-ผลที่ควรเห็น:
-- GET สองครั้งแรกได้ `X-Cache: MISS` แล้ว `HIT` ทั้งคู่เป็น `pending`
-- `EXISTS` ได้ `(integer) 1` ก่อน worker ทำงาน และ `(integer) 0` หลัง worker ทำงาน
-- GET สุดท้ายได้ `X-Cache: MISS` และ `processed` (ถ้า worker ไม่ลบ key จะได้ `HIT` + `pending` ไปจนครบ `CACHE_TTL`)
-- นี่คือปัญหา stale cache ที่ **ลดลง** แต่ race ในหัวข้อ "ช่องว่างของ cache เก่า" ของ README ยังอยู่
+**ทำนายก่อนรัน** (`X-Cache` และ `status` ของ GET ทั้ง 3 ครั้ง? `EXISTS` สองครั้งได้อะไร? ถ้า worker ไม่ลบ key GET สุดท้ายจะต่างไปอย่างไร?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.8 graceful shutdown ของ worker
 ```powershell
@@ -302,9 +294,9 @@ Measure-Command { docker compose stop orders-worker } | Select-Object TotalSecon
 docker compose logs --tail 3 orders-worker
 docker compose start orders-worker
 ```
-ผลที่ควรเห็น:
-- ใช้เวลาไม่ถึง 15s (ผมได้ 4.1s)
-- log มี `shutdown signal received` ตามด้วย `orders-worker stopped cleanly`
+**ทำนายก่อนรัน** (ใช้เวลาประมาณเท่าไร ใกล้ `stop_grace_period` 15s หรือน้อยกว่ามาก? log บรรทัดสุดท้ายคืออะไร?):
+
+> _(เจ้าของเขียน)_
 
 ### 4.9 go run จาก Windows (ตาราง listener)
 หน้าต่างใหม่: โหลด `.env` เข้า session ด้วยวิธีในหัวข้อ 4.4 ของ `walkthrough-1.md` แล้วรัน:
@@ -315,13 +307,9 @@ go run ./cmd/orders-worker
 หน้าต่างเดิม: POST ตามข้อ 4.3 แล้วดู log ในหน้าต่างใหม่
 จากนั้นกด Ctrl+C ในหน้าต่างใหม่ แล้วสั่ง `docker compose start orders-worker`
 
-ผลที่ควรเห็น:
-- log `orders-worker started` มี `"kafkaBrokers":["127.0.0.1:9092"]`
-- หลัง POST มี `order processed`
-- หลัง Ctrl+C มี `orders-worker stopped cleanly`
+**ทำนายก่อนรัน** (`kafkaBrokers` ใน log ตอนเริ่มเป็นค่าอะไร? ถ้าลบบรรทัด `PLAINTEXT_HOST://127.0.0.1:9092` ออกจาก `KAFKA_ADVERTISED_LISTENERS` worker บน Windows จะล้มที่จังหวะไหน?):
 
-ผมตรวจได้แค่ส่วนของ Kafka จาก Windows (ต่อ `127.0.0.1:9092`, ได้ broker `127.0.0.1:9092` และอ่าน event ได้)
-ส่วน `go run` ของ worker ทั้งตัวต้องใช้ `MONGO_URI` จาก `.env` ซึ่งผมไม่อ่าน ข้อนี้จึง**ยังไม่ได้รันทั้งระบบ**
+> _(เจ้าของเขียน)_
 
 ### 4.10 วัดหน่วยความจำ
 ```powershell
@@ -334,34 +322,11 @@ foreach ($c in "order-tracker-kafka-1","order-tracker-orders-api-1","order-track
 ```
 **อย่ารัน `docker inspect` แบบไม่ใส่ `--format`** เพราะจะพิมพ์รหัสผ่านใน env
 
-ค่าที่ผมวัดได้ (2026-12-04, POST ทีละ request 1,000 ครั้งใน 13.9s, worker ประมวลผลครบ LAG 0):
+ตอนนี้ limit ของ kafka คือ `1g` (เจ้าของเลือกหลังวัดครั้งแรก) ให้จดค่าที่วัดได้ของคุณเองไว้ใต้คำทำนาย
 
-| บริการ | ว่าง | หลัง 1,000 event | limit |
-|---|---|---|---|
-| kafka | 412.8 MiB | 434.8 MiB (ระหว่าง healthcheck ขึ้นไป ~534 MiB) | 1536m ตอนวัด (ตอนนี้ 1g) |
-| orders-api | 7.512 MiB | 8.73 MiB | 35m (= 4 × 8.73) |
-| orders-worker | 5.754 MiB | 8.227 MiB | 33m (= 4 × 8.227) |
-| mongo | 320.5 MiB | 321.9 MiB | 1g |
-| redis | 13.68 MiB | 13.94 MiB | 128m |
+**ทำนายก่อนรัน** (kafka ใช้หน่วยความจำมากกว่า heap 512 MiB ไหม? ค่าใน 15 ครั้งจะกระโดดเป็นช่วงๆ ไหม และเพราะอะไร? `memory.peak` ใกล้ 1g ไหม? api/worker เพิ่มขึ้นมากไหมหลัง 1,000 POST?):
 
-- `memory.peak` ของ kafka = 568610816 bytes ≈ 542 MiB
-- `OOMKilled=false Restarts=0` ทุกตัว
-- `kafka-init` วัด peak จาก `memory.peak` ได้ 92 MiB และ 91 MiB (2 ครั้ง) จึงได้ limit 368m
-
-**healthcheck/CLI กับ heap (เงื่อนไขข้อ 2 ของเจ้าของ):**
-- CLI ที่สืบทอด env ได้ `-Xmx512m -Xms512m` จริง ส่วนแบบ `env -u` ได้ `-Xmx256M`
-- หน่วยความจำของ container ที่เพิ่มขึ้นระหว่าง CLI รัน (สุ่มอ่านทุก 0.1s):
-
-| แบบ | รอบที่ 1 | รอบที่ 2 |
-|---|---|---|
-| สืบทอด | +120 MiB | +120 MiB |
-| `env -u` | +100 MiB | +117 MiB |
-
-- JVM สั้นๆ ไม่ได้ใช้ heap ที่จองไว้ (`-Xms`) ทั้งหมด แต่ใช้ `env -u` ไว้ก่อนเพื่อตัดความเสี่ยง
-- การสุ่มอ่านทุก 0.1s อาจพลาดค่าสูงสุดจริงได้
-
-**limit ของ kafka:** ตารางนี้วัดตอน limit เป็น 1536m หลังวัดเจ้าของเลือก `1g` (เท่ากับ mongo)
-ให้รันคำสั่งข้อนี้ซ้ำด้วย limit 1g แล้วดูว่า `docker stats` แสดง `/ 1GiB` และ `OOMKilled=false Restarts=0`
+> _(เจ้าของเขียน)_
 
 ### 4.11 เทสต์
 ```powershell
@@ -369,20 +334,42 @@ gofmt -l .
 go vet ./...
 go test ./...
 ```
-ผลที่ควรเห็น: `gofmt` ไม่พิมพ์อะไร (หลัง merge PR #5 และรีเฟรชไฟล์ตามคำอธิบายใน PR) และ `go test` ได้ `ok` ทุกแพ็กเกจที่มีเทสต์
-
 integration test: โหลด `.env` ตามหัวข้อ 4.4 ของ `walkthrough-1.md` แล้วรัน:
 ```powershell
 go test -count=1 -v ./internal/mongorepo/ ./internal/rediscache/
 ```
-ผลที่ควรเห็น: มี `--- PASS: TestRepoMarkProcessedConcurrentCallsChangeOnce` และ `--- PASS: TestDeleteRemovesKey` รวมอยู่ด้วย
+**ทำนายก่อนรัน** (แพ็กเกจไหนได้ `ok` และแพ็กเกจไหนได้ `[no test files]`? ในเทสต์ 10 goroutine เรียก `MarkProcessed` พร้อมกัน จะมีกี่ตัวที่ได้ `true`?):
 
-ผมรัน integration test กับ container ชั่วคราว (`mongo`/`redis` อิมเมจเดียวกัน ไม่มี auth, ผูก 127.0.0.1 พอร์ต 27117/16379 แล้วลบทิ้งทันที)
-เพราะผมไม่อ่าน `.env` ผลคือผ่านทั้ง 15 เทสต์
-`go test -race` รันใน container `golang:1.27.4-trixie` เพราะเครื่องนี้ไม่มี gcc ผลคือผ่าน 5 รอบ
+> _(เจ้าของเขียน)_
 
 ### 4.12 เก็บกวาด (ปล่อย RAM คืน)
 ```powershell
 docker compose down
 ```
-ข้อมูลของ mongo และ kafka ยังอยู่ใน volume ถ้าจะลบด้วยให้ใช้ `docker compose down -v` ซึ่ง**ลบทั้ง order และ event**
+**ทำนายก่อนรัน** (หลัง `down` แล้ว `up` ใหม่ topic `orders.created` และ offset ของ group ยังอยู่ไหม? ถ้าใช้ `down -v` จะต่างอย่างไร?):
+
+> _(เจ้าของเขียน)_
+
+---
+
+## 5) อ่านโค้ดแล้วตอบ
+
+ตอบจากไฟล์ใน branch นี้และค่าที่วัดได้ในหัวข้อ 4 ช่องเฉลยอยู่ที่ `docs/answers/step-4.md` (เจ้าของเขียนเอง)
+
+1. **Kafka ปิด:** ใน 4.6 POST แต่ละครั้งใช้เวลาเท่าไร และ order กลายเป็นสถานะอะไรหลังเปิด Kafka?
+   ชี้ค่าใน `config.go` และบรรทัดใน `publisher.go` ที่กำหนดเวลานี้
+   ถ้าเรียก POST ด้วย `curl.exe --max-time 1` ตอน Kafka ปิด client จะได้อะไร
+   และ order นั้นถูกบันทึกใน MongoDB ไหม? (ดู `publishOrderCreated` ใน `orders.go`)
+2. **event ซ้ำ:** ใน 4.5 `updatedAt` เปลี่ยนไหม และเพราะบรรทัดไหนใน `MarkProcessed` (`repo.go`)?
+   ถ้าลบ `{Key: "status", Value: order.StatusPending}` ออกจาก filter แล้วรัน 4.5 ซ้ำ
+   `updatedAt` จะเปลี่ยนไหม และ log จะมี `outcome` ค่าอะไรแทน? ไล่จาก `Handle` ใน `processor.go`
+3. **commit offset:** `loop.go` เรียก `commit` ตอนไหน (ดู `ShouldCommit` ใน `processor.go`)?
+   ทำไม `consumer.go` ใช้ `FetchMessage` แทน `ReadMessage`?
+   ถ้าแก้ `handleUntilFinished` ให้ข้ามข้อความที่ได้ `Retry` ไปทำข้อความถัดไปใน partition เดียวกัน แล้ว commit ข้อความถัดไปสำเร็จ
+   order ของข้อความที่ถูกข้ามจะเป็นอย่างไรหลัง worker restart?
+4. **log "publish failed":** ทำไม log `publish orders.created failed, order stays pending` ไม่ได้แปลว่า event หาย?
+   ไล่จาก `context.WithTimeout` และ `WriteMessages` ใน `publisher.go` ว่า error เกิดที่จังหวะไหน
+   ถ้าคนแก้ด้วยมือโดยส่ง event ซ้ำให้ order ที่จริงๆ ถูกส่งไปแล้ว worker จะ log `outcome` อะไร และข้อมูลเสียหายไหม?
+5. **stale cache:** การ `Delete` key ใน `invalidate` (`processor.go`) ปิดช่องว่าง stale cache ได้ทั้งหมดไหม?
+   เรียงลำดับเหตุการณ์ระหว่าง `getOrder` (`orders.go`) กับ worker ที่ทำให้ GET ได้ `HIT` + `pending` ทั้งที่ MongoDB เป็น `processed` แล้ว
+   ค่าเก่านี้ค้างได้นานสูงสุดเท่าไร (ชี้ค่าใน `config.go`)?
