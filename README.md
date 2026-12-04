@@ -183,17 +183,32 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
 
 1. ตอบ client ด้วย 201 ตามปกติ เพราะ order ถูกบันทึกแล้วจริง
 2. log error พร้อม `orderId` (ข้อความ `publish orders.created failed, order stays pending`)
-3. order นั้นจะอยู่ในสถานะ `pending` และ **ไม่มีส่วนใดของระบบส่ง event ซ้ำให้**
+3. order นั้นจะอยู่ในสถานะ `pending` และ **ไม่มีโค้ดส่วนใดของเราส่ง event ซ้ำให้** (kafka-go อาจยังส่งข้อความที่เข้าคิวแล้ว ดูด้านล่าง)
    order นั้นจะค้างเป็น `pending` จนกว่าจะมีคนแก้ด้วยมือ หรือจนกว่าจะทำ reconciler (ขั้น 4b)
    ขั้น 4b ยังไม่อยู่ในแผน จะทำเมื่อเจ้าของสั่งเท่านั้น
 
 การส่งรอได้นานสูงสุด `KAFKA_TIMEOUT` (ค่าตั้งต้น 2s) และไม่ถูกยกเลิกแม้ client ตัดการเชื่อมต่อไปก่อน
 
-**log error ไม่ได้แปลว่า event หายแน่นอน:** เอกสารของ kafka-go เขียนไว้ว่าเมื่อ timeout
-"no guarantees made on whether messages were written"
-วันที่ 2026-12-04/05 Asia/Bangkok ทดสอบโดยปิด Kafka แล้ว POST 4 ครั้ง ทั้ง 4 ครั้งได้ 201 และ log error
-หลังเปิด Kafka กลับมา 3 order ค้าง `pending` แต่ 1 order (ตัวสุดท้าย) ถูกส่งไปทีหลังและกลายเป็น `processed`
-ข้อสรุปคือ log ข้อนี้แปลว่า "อาจไม่ได้ส่ง" ต้องเปิดดู order จริงก่อนแก้ด้วยมือ (ดู walkthrough-4 ข้อ 4.6)
+**หลัง log error ข้อความอาจถูกส่งทีหลังหรือไม่ก็ได้** ในการทดสอบของเจ้าของ ข้อความไม่ถูกเขียนลง Kafka
+
+- **การทดสอบของเจ้าของ (2026-12-05 Asia/Bangkok):** ปิด Kafka แล้ว POST ได้ 201 ใน 2.075 วินาที
+  log มี `publish orders.created failed, order stays pending` และ `context deadline exceeded` ส่วน `/readyz` ของ API ยังได้ 200
+  เปิด Kafka แล้วรอเกิน 30 วินาที order ยัง `pending` และ log ของ worker ไม่มี orderId นั้น
+  `LOG-END-OFFSET` ของทั้ง 3 partition เท่าเดิมก่อนและหลัง (373/296/340) แปลว่าไม่มีข้อความถูกเขียนลง Kafka
+- **การรันของ Claude Code (2026-12-04/05 Asia/Bangkok):** POST 4 ครั้งตอน Kafka ปิด ต่อมา 1 order ในนั้นเป็น `processed`
+  **ยังไม่ได้ยืนยันกลไก** ว่าเกิดจากการส่งทีหลังจริงหรือไม่
+- **สิ่งที่โค้ดของ kafka-go v0.4.51 (`writer.go`) ยืนยันได้:**
+  - ถ้าข้อความเข้า batch แล้ว (บรรทัด 1045–1054 ซึ่ง `BatchSize: 1` ส่งเข้าคิวทันที) goroutine เบื้องหลังเป็นตัวส่ง
+    `produce` ใช้ `context.Background()` กับ `WriteTimeout` (บรรทัด 730) ไม่ใช่ ctx ของผู้เรียก
+    และลองซ้ำได้สูงสุด `MaxAttempts` ซึ่งค่าตั้งต้นคือ 10 (บรรทัด 794, 1110–1165)
+  - เมื่อ ctx ของผู้เรียกหมดเวลา `WriteMessages` คืน `ctx.Err()` ทันที (บรรทัด 675–676) โดยไม่ยกเลิก batch นั้น
+    ข้อความจึงอาจถูกเขียนลง Kafka หลังจาก log error ได้ ถ้า Kafka กลับมาก่อนที่การลองซ้ำจะหมด
+  - ถ้าหมดเวลาก่อนเข้า batch (เช่น ตอนขอข้อมูล partition ด้วย ctx ของผู้เรียกที่บรรทัด 651) ข้อความไม่ถูกส่งเลย
+  - ถ้าลองซ้ำครบแล้วยังล้ม หรือได้ error ที่ไม่ใช่ชั่วคราว (บรรทัด 1162–1164) ข้อความก็ไม่ถูกส่ง
+  - เอกสารใน `writer.go` บรรทัด 601–608 เขียนว่า "they might also still be written after this method has already returned"
+  - ผมยังไม่ได้ตรวจว่าการทดสอบแต่ละครั้งเข้ากรณีไหน
+- **สรุป:** ไม่มีโค้ดของเราส่ง event ซ้ำ แต่ kafka-go อาจยังส่งข้อความที่เข้าคิวแล้ว
+  ต้องเปิดดู order จริงก่อนแก้ด้วยมือ (ดู walkthrough-4 ข้อ 4.6)
 
 ### 5. Configuration (environment variable)
 
@@ -318,14 +333,15 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 - **Event อาจหาย และ order อาจค้าง `pending`:** API บันทึก MongoDB แล้วค่อยส่ง Kafka (สองขั้นตอน ไม่ใช่ transaction เดียว)
   ถ้าส่งไม่สำเร็จ หรือ process ดับระหว่างสองขั้นตอนนี้ ไม่มีตัวส่งซ้ำ (ดูนโยบายข้อ 4)
   ทางแก้ที่ยังไม่ได้ทำคือ transactional outbox + reconciler (ขั้น 4b ทำเมื่อเจ้าของสั่งเท่านั้น)
-- **log "publish failed" ไม่ได้แปลว่า event หายแน่นอน:** หลัง timeout ข้อความอาจถูกส่งไปทีหลัง
-  (ทดสอบแล้ว 1 ใน 4 order ถูกส่งทีหลัง ดูนโยบายข้อ 4) ต้องเปิดดู order จริงก่อนแก้ด้วยมือ
+- **หลัง log "publish failed" ข้อความอาจถูกส่งทีหลังหรือไม่ก็ได้:** ในการทดสอบของเจ้าของ (2026-12-05 Asia/Bangkok) ไม่ถูกเขียนลง Kafka
+  กลไกที่โค้ดของ kafka-go ยืนยันได้อยู่ในนโยบายข้อ 4 ต้องเปิดดู order จริงก่อนแก้ด้วยมือ
 - **Kafka ล่มไม่มีอะไรเตือนนอกจาก log:** `/readyz` ไม่เช็ก Kafka (D5) POST ยังได้ 201 แต่ช้าลงเป็นประมาณ `KAFKA_TIMEOUT`
-  วัดได้ 2.0s ต่อ POST ตอน `docker compose stop kafka` (2026-12-04/05 Asia/Bangkok) และ order ใหม่ค้าง `pending`
+  วัดได้ 2.003–2.011s (Claude Code, 2026-12-04/05 Asia/Bangkok) และ 2.075s (เจ้าของ, 2026-12-05 Asia/Bangkok)
+  ต่อ POST ตอน `docker compose stop kafka` และ order ใหม่ค้าง `pending`
 - **ไม่มี idempotency key ฝั่ง client:** ถ้า client ส่ง `POST /orders` ซ้ำ (เช่น ลองใหม่หลัง timeout) จะได้ order ซ้ำ
 - **ไม่มี DLQ (dead-letter queue):** event ที่ worker ประมวลผลไม่ได้ (JSON พัง, `schemaVersion` ไม่รู้จัก) ถูก log แล้วข้ามไป
   ข้อความยังอยู่ใน topic จนหมดอายุตาม retention ของ Kafka แต่ไม่มีที่พักแยกหรือเครื่องมือส่งซ้ำ
-- **event ซ้ำได้ (at-least-once):** ทั้งจาก producer ที่ timeout แต่ข้อความถูกเขียนไปแล้ว และจาก worker ที่ดับก่อน commit
+- **event ซ้ำได้ (at-least-once):** ทั้งจาก producer ที่ timeout แต่ข้อความอาจถูกเขียนไปแล้ว และจาก worker ที่ดับก่อน commit
   worker รับ event ซ้ำได้โดยไม่เปลี่ยนข้อมูล แต่ log จะมี `already processed`
 - **MongoDB ล่มทำให้ worker หยุดทั้ง partition:** worker ลองข้อความเดิมซ้ำโดยไม่ข้าม เพื่อไม่ให้ order ค้าง
   ข้อความถัดไปใน partition เดียวกันจึงต้องรอจนกว่า MongoDB กลับมา

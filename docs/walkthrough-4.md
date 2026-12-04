@@ -367,8 +367,8 @@ docker compose down
    ทำไม `consumer.go` ใช้ `FetchMessage` แทน `ReadMessage`?
    ถ้าแก้ `handleUntilFinished` ให้ข้ามข้อความที่ได้ `Retry` ไปทำข้อความถัดไปใน partition เดียวกัน แล้ว commit ข้อความถัดไปสำเร็จ
    order ของข้อความที่ถูกข้ามจะเป็นอย่างไรหลัง worker restart?
-4. **log "publish failed":** ทำไม log `publish orders.created failed, order stays pending` ไม่ได้แปลว่า event หาย?
-   ไล่จาก `context.WithTimeout` และ `WriteMessages` ใน `publisher.go` ว่า error เกิดที่จังหวะไหน
+4. **log "publish failed":** log `publish orders.created failed, order stays pending` บอกได้แค่ไหนว่า event หายหรือไม่?
+   ไล่จาก `context.WithTimeout` และ `WriteMessages` ใน `publisher.go` ว่า error เกิดที่จังหวะไหน และข้อความยังถูกส่งทีหลังได้ในกรณีใด
    ถ้าคนแก้ด้วยมือโดยส่ง event ซ้ำให้ order ที่จริงๆ ถูกส่งไปแล้ว worker จะ log `outcome` อะไร และข้อมูลเสียหายไหม?
 5. **stale cache:** การ `Delete` key ใน `invalidate` (`processor.go`) ปิดช่องว่าง stale cache ได้ทั้งหมดไหม?
    เรียงลำดับเหตุการณ์ระหว่าง `getOrder` (`orders.go`) กับ worker ที่ทำให้ GET ได้ `HIT` + `pending` ทั้งที่ MongoDB เป็น `processed` แล้ว

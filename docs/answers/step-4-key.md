@@ -9,12 +9,14 @@
 ---
 
 1. **Kafka ปิด**
-   - POST ใช้เวลาประมาณ 2 วินาที (วัดได้ `2.009s`, `2.011s`, `2.003s`) และได้ `201` ทุกครั้ง
+   - POST ใช้เวลาประมาณ 2 วินาที และได้ `201` ทุกครั้ง
+     (Claude Code วัดได้ `2.009s`, `2.011s`, `2.003s` ส่วนเจ้าของวัดได้ `2.075s` เมื่อ 2026-12-05 Asia/Bangkok)
    - เวลานี้มาจาก `KAFKA_TIMEOUT` ค่าตั้งต้น `2*time.Second` ใน `config.go` (`parsePositiveDuration("KAFKA_TIMEOUT", …)`)
      `PublishOrderCreated` ใน `publisher.go` นำค่านี้ไปใช้ใน `context.WithTimeout(ctx, p.timeout)` ก่อนเรียก `WriteMessages`
      handler รอจน publish จบแล้วค่อยตอบ 201 เวลาของ POST จึงเท่ากับเวลารอนี้
-   - หลังเปิด Kafka: order ยังเป็น `pending` ตามนโยบายข้อ 4 เพราะไม่มีส่วนใดส่ง event ซ้ำ
-     ข้อยกเว้นที่เจอจริงคือ 1 ใน 4 order กลายเป็น `processed` (ดูข้อ 4)
+   - หลังเปิด Kafka: ในการทดสอบของเจ้าของ order ยังเป็น `pending` ตามนโยบายข้อ 4
+     และ `LOG-END-OFFSET` ไม่เปลี่ยน แปลว่าข้อความไม่ถูกเขียนลง Kafka
+     ไม่มีโค้ดของเราส่งซ้ำ แต่ข้อความอาจถูกส่งทีหลังหรือไม่ก็ได้ (ดูข้อ 4)
    - กรณี `curl.exe --max-time 1` (**ยังไม่ได้รัน**):
      - client ยกเลิกเองหลัง 1 วินาที ได้ error `curl: (28) Operation timed out` และไม่ได้ response
      - `repo.Create` ทำเสร็จไปก่อนแล้ว (ใช้เวลาไม่กี่ ms) order จึงอยู่ใน MongoDB เป็น `pending`
@@ -53,12 +55,20 @@
        (คอมเมนต์เหนือ `handleUntilFinished` อธิบายเหตุผลนี้ไว้)
 
 4. **log "publish failed"**
+   - log นี้บอกแค่ว่า**การรอผล**หมดเวลา ข้อความอาจถูกส่งทีหลังหรือไม่ก็ได้
+     ในการทดสอบของเจ้าของ (2026-12-05 Asia/Bangkok) ข้อความไม่ถูกเขียนลง Kafka (`LOG-END-OFFSET` 373/296/340 ไม่เปลี่ยน)
    - `PublishOrderCreated` ครอบ `WriteMessages` ด้วย `context.WithTimeout(ctx, p.timeout)`
-     error `context deadline exceeded` แปลว่า**การรอผล**หมดเวลา ไม่ได้แปลว่าข้อความถูกทิ้ง
-   - เอกสารของ kafka-go เขียนว่าเมื่อ ctx ถูกยกเลิก "no guarantees made on whether messages were written"
-     และคอมเมนต์เหนือ `PublishOrderCreated` ก็เขียนว่าข้อความ "may or may not have been written"
-   - ผลจริงใน 4.6: 4 order log ว่า failed แต่ 1 order ถูกส่งไปหลัง Kafka กลับมา แล้ว worker เปลี่ยนเป็น `processed`
-     ผมไม่ได้ไล่โค้ดภายในของ kafka-go ว่าข้อความนั้นค้างอยู่ที่ส่วนไหน รู้แค่ว่าเกิดขึ้นจริงและตรงกับเอกสาร
+     คอมเมนต์เหนือ `PublishOrderCreated` เขียนว่าข้อความ "may or may not have been written"
+   - กลไกที่โค้ดของ kafka-go v0.4.51 `writer.go` ยืนยันได้:
+     - `WriteMessages` คืน `ctx.Err()` ทันทีเมื่อ ctx หมดเวลา (บรรทัด 675–676) โดยไม่ยกเลิก batch
+     - ข้อความที่เข้า batch แล้ว (บรรทัด 1045–1054) ถูกส่งโดย goroutine เบื้องหลัง
+       ซึ่งใช้ `context.Background()` กับ `WriteTimeout` (บรรทัด 730) และลองซ้ำได้สูงสุด 10 ครั้งเป็นค่าตั้งต้น (บรรทัด 794, 1110–1165)
+       จึงอาจเขียนลง Kafka ได้หลังจาก log error ถ้า Kafka กลับมาก่อนการลองซ้ำหมด
+     - ถ้าหมดเวลาก่อนเข้า batch (ขอข้อมูล partition ด้วย ctx ของผู้เรียก บรรทัด 651)
+       หรือลองซ้ำครบแล้วยังล้ม หรือได้ error ที่ไม่ใช่ชั่วคราว (บรรทัด 1162–1164) ข้อความไม่ถูกส่ง
+     - เอกสารบรรทัด 601–608: "they might also still be written after this method has already returned"
+   - การรันของ Claude Code เคยเห็น 1 ใน 4 order ที่ log ว่า failed กลายเป็น `processed` ทีหลัง
+     **ยังไม่ได้ยืนยันกลไก** และยังไม่รู้ว่าแต่ละการทดสอบเข้ากรณีไหนข้างบน
    - ถ้าส่ง event ซ้ำด้วยมือให้ order ที่ถูกส่งไปแล้วและเป็น `processed` แล้ว:
      `MarkProcessed` ไม่ match จึงได้ false แล้ว `Exists` ได้ true
      log `"msg":"order not changed"` และ `"outcome":"already processed"` จากนั้นลบ key แล้ว commit

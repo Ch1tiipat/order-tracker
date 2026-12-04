@@ -37,13 +37,17 @@
 - `updatedAt` ก่อนและหลังเท่ากัน
 
 ### 4.6 ปิด Kafka
-- `code=201` ทุกครั้ง เวลาที่วัดได้คือ `2.009s`, `2.011s`, `2.003s`
+- `code=201` ทุกครั้ง เวลาที่ Claude Code วัดได้คือ `2.009s`, `2.011s`, `2.003s`
+  ส่วนเจ้าของวัดได้ `2.075s` (2026-12-05 Asia/Bangkok)
 - log ระดับ ERROR `publish orders.created failed, order stays pending` พร้อม `orderId` และ `context deadline exceeded`
-- worker log warn `Not Leader For Partition` ระหว่างที่ Kafka เริ่มใหม่
-- หลังเปิด Kafka: 3 order ยังเป็น `pending` แต่ **1 order (ตัวสุดท้าย) กลายเป็น `processed`**
-  เพราะ kafka-go ส่งข้อความนั้นไปหลัง Kafka กลับมา
-  เอกสาร kafka-go เขียนว่าหลัง timeout "no guarantees made on whether messages were written"
-  คำสั่งตรวจทุก order ใน 4.6 จึงอาจแสดงทั้ง `pending` และ `processed`
+- `/readyz` ของ API ยังได้ 200 (เจ้าของตรวจ)
+- worker log warn `Not Leader For Partition` ระหว่างที่ Kafka เริ่มใหม่ (การรันของ Claude Code)
+- หลังเปิด Kafka ข้อความ**อาจถูกส่งทีหลังหรือไม่ก็ได้** ในการทดสอบของเจ้าของ ข้อความไม่ถูกเขียนลง Kafka:
+  - order ยัง `pending` หลังรอเกิน 30 วินาที และ log ของ worker ไม่มี orderId นั้น
+  - `LOG-END-OFFSET` เท่าเดิมก่อนและหลัง (373/296/340)
+- การรันของ Claude Code: POST 4 ครั้ง ต่อมา 1 order เป็น `processed` **ยังไม่ได้ยืนยันกลไก**
+- กลไกที่โค้ดของ kafka-go ยืนยันได้ อยู่ใน README นโยบายข้อ 4 (`writer.go` พร้อมเลขบรรทัด)
+- คำสั่งตรวจทุก order ใน 4.6 จึงอาจแสดง `pending` อย่างเดียว หรือมี `processed` ปนได้
 
 ### 4.7 stale cache
 - GET ครั้งที่ 1: `X-Cache: MISS` และ `pending`
