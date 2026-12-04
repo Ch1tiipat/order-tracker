@@ -8,6 +8,10 @@ REST API สำหรับสร้างและดูคำสั่งซ�
 > **ใครเป็นคนสร้าง:** โค้ดและเอกสารในโปรเจกต์นี้สร้างด้วย Claude Code (AI coding agent)
 > เจ้าของโปรเจกต์เป็นผู้ตรวจ รัน และอธิบายโค้ดทุกส่วนด้วยตัวเอง
 
+**วันที่ในเอกสาร** เป็นเวลาท้องถิ่น Asia/Bangkok (UTC+7)
+ผลวัดของ Claude Code ในขั้น 4 รันช่วง 23:49 ของ 2026-12-04 ถึง 00:05 ของ 2026-12-05 (ดูจากเวลาใน `git reflog`) จึงเขียนว่า `2026-12-04/05`
+เวลา `createdAt`/`updatedAt` ใน JSON เป็น UTC (ลงท้ายด้วย `Z`)
+
 ---
 
 ## สัญญาของระบบ (contract)
@@ -187,7 +191,7 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
 
 **log error ไม่ได้แปลว่า event หายแน่นอน:** เอกสารของ kafka-go เขียนไว้ว่าเมื่อ timeout
 "no guarantees made on whether messages were written"
-วันที่ 2026-12-04 ทดสอบโดยปิด Kafka แล้ว POST 4 ครั้ง ทั้ง 4 ครั้งได้ 201 และ log error
+วันที่ 2026-12-04/05 Asia/Bangkok ทดสอบโดยปิด Kafka แล้ว POST 4 ครั้ง ทั้ง 4 ครั้งได้ 201 และ log error
 หลังเปิด Kafka กลับมา 3 order ค้าง `pending` แต่ 1 order (ตัวสุดท้าย) ถูกส่งไปทีหลังและกลายเป็น `processed`
 ข้อสรุปคือ log ข้อนี้แปลว่า "อาจไม่ได้ส่ง" ต้องเปิดดู order จริงก่อนแก้ด้วยมือ (ดู walkthrough-4 ข้อ 4.6)
 
@@ -280,7 +284,7 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
 - `orders-api` เริ่มหลังจาก healthcheck ของ `mongo` ผ่านแล้วเท่านั้น (`depends_on: condition: service_healthy`)
   แต่รอ `redis` แค่ให้ container เริ่ม (`service_started`) เพราะ API ทำงานได้โดยไม่มี cache
 - healthcheck ของ `redis` คือ `redis-cli -e ping` โดยรหัสผ่านมาจาก env `REDISCLI_AUTH`
-  ต้องมี `-e` เพราะถ้าไม่มี `redis-cli` จะ exit 0 แม้ได้ `NOAUTH`/`WRONGPASS` (ทดสอบกับ 8.12.0 เมื่อ 2026-12-02)
+  ต้องมี `-e` เพราะถ้าไม่มี `redis-cli` จะ exit 0 แม้ได้ `NOAUTH`/`WRONGPASS` (ทดสอบกับ 8.12.0 เมื่อ 2026-12-02 Asia/Bangkok)
 - ใน compose `orders-api` ต่อ Redis ที่ `redis:6379` ส่วน `REDIS_ADDR` ใน `.env` (`127.0.0.1:6379`) ใช้กับ `go run`
 - ใน compose `orders-api` ต่อ MongoDB ที่ `mongo:27017` โดย `compose.yaml` ประกอบ `MONGO_URI` จาก `MONGO_INITDB_ROOT_*`
   ส่วน `MONGO_URI` ใน `.env` (ที่ชี้ `127.0.0.1`) ใช้เฉพาะตอนรัน `go run` บนเครื่อง
@@ -289,7 +293,7 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
 - `orders-api` และ `orders-worker` เริ่มหลัง `kafka-init` จบด้วย exit 0
   (`service_completed_successfully`) ซึ่ง `kafka-init` เองรอ healthcheck ของ `kafka` ผ่านก่อน
 - healthcheck ของ `kafka` คือ `kafka-broker-api-versions.sh` ซึ่งถาม broker ผ่าน protocol จริง
-  คำสั่งนี้เปิด JVM ใหม่ทุก 15 วินาที วัดได้ว่าใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว (2026-12-04)
+  คำสั่งนี้เปิด JVM ใหม่ทุก 15 วินาที วัดได้ว่าใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว (2026-12-04/05 Asia/Bangkok)
 - **CLI ของ Kafka ใน container `kafka` สืบทอด `KAFKA_HEAP_OPTS` (`-Xms512m`)** (ตรวจด้วย `ps`)
   healthcheck และคำสั่งใน walkthrough จึงขึ้นต้นด้วย `env -u KAFKA_HEAP_OPTS` เพื่อใช้ค่าตั้งต้นของ script (`-Xmx256M`)
 
@@ -304,7 +308,7 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 | container `orders-api`, `orders-worker` | เครือข่ายของ compose | `kafka:19092` (ตั้งใน `compose.yaml`) | `kafka:19092` (listener `PLAINTEXT`) |
 | controller (KRaft) | ใน container `kafka` | – | `kafka:29093` (listener `CONTROLLER` ไม่ publish) |
 
-ตรวจแล้ว (2026-12-04): โปรแกรมบน Windows ต่อ `127.0.0.1:9092` แล้วได้รายชื่อ broker เป็น `127.0.0.1:9092` และอ่าน event ได้
+ตรวจแล้ว (2026-12-04/05 Asia/Bangkok): โปรแกรมบน Windows ต่อ `127.0.0.1:9092` แล้วได้รายชื่อ broker เป็น `127.0.0.1:9092` และอ่าน event ได้
 ถ้า container ใช้ `127.0.0.1:9092` จะต่อหาตัวเอง ถ้า Windows ใช้ `kafka:19092` จะแปลงชื่อไม่ได้
 
 ---
@@ -317,7 +321,7 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 - **log "publish failed" ไม่ได้แปลว่า event หายแน่นอน:** หลัง timeout ข้อความอาจถูกส่งไปทีหลัง
   (ทดสอบแล้ว 1 ใน 4 order ถูกส่งทีหลัง ดูนโยบายข้อ 4) ต้องเปิดดู order จริงก่อนแก้ด้วยมือ
 - **Kafka ล่มไม่มีอะไรเตือนนอกจาก log:** `/readyz` ไม่เช็ก Kafka (D5) POST ยังได้ 201 แต่ช้าลงเป็นประมาณ `KAFKA_TIMEOUT`
-  วัดได้ 2.0s ต่อ POST ตอน `docker compose stop kafka` (2026-12-04) และ order ใหม่ค้าง `pending`
+  วัดได้ 2.0s ต่อ POST ตอน `docker compose stop kafka` (2026-12-04/05 Asia/Bangkok) และ order ใหม่ค้าง `pending`
 - **ไม่มี idempotency key ฝั่ง client:** ถ้า client ส่ง `POST /orders` ซ้ำ (เช่น ลองใหม่หลัง timeout) จะได้ order ซ้ำ
 - **ไม่มี DLQ (dead-letter queue):** event ที่ worker ประมวลผลไม่ได้ (JSON พัง, `schemaVersion` ไม่รู้จัก) ถูก log แล้วข้ามไป
   ข้อความยังอยู่ใน topic จนหมดอายุตาม retention ของ Kafka แต่ไม่มีที่พักแยกหรือเครื่องมือส่งซ้ำ
@@ -350,7 +354,7 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
   ใน Redis ผู้ที่ login แล้วยังอ่านรหัสได้ด้วย `CONFIG GET requirepass`
 - **ค่าเก่าใน cache ค้างได้นานสูงสุด `CACHE_TTL`:** ขั้น 4 worker ลบ key หลังอัปเดต ทำให้ปัญหา**ลดลง แต่ยังไม่หมด**
   ยังมี race ระหว่าง API กับ worker และกรณีลบ key ไม่สำเร็จ ดูหัวข้อ "ช่องว่างของ cache เก่า"
-- **Redis ล่มทำให้ GET ช้าลงประมาณ `REDIS_TIMEOUT`:** วัดได้ประมาณ 0.21s ต่อ GET ตอน `docker compose stop redis` (2026-12-02)
+- **Redis ล่มทำให้ GET ช้าลงประมาณ `REDIS_TIMEOUT`:** วัดได้ประมาณ 0.21s ต่อ GET ตอน `docker compose stop redis` (2026-12-02 Asia/Bangkok)
   ยังไม่มี circuit breaker ทุก request จึงรอ timeout ทุกครั้งจนกว่า Redis กลับมา
 - **ไม่ cache 404 และไม่กัน cache stampede:** id ที่ไม่มีจริง และหลาย request ที่พลาด cache พร้อมกัน ไปถึง MongoDB ทุกครั้ง
 - **ค่าของขั้น 3 ที่เลือกเอง ไม่ได้วัด:** `CACHE_TTL=30s`, `REDIS_TIMEOUT=200ms`, `maxmemory 64mb`, `mem_limit 128m` ของ redis
@@ -361,7 +365,7 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
   ต้องรัน `docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot` แล้วอัปเดต digest ใน `Dockerfile` ด้วยมือ
 - **memory limit ยังไม่ได้ทดสอบกับโหลดหนัก:**
   - `mongo` 1g เป็นค่าเริ่มที่เจ้าของเลือก ไม่ได้มาจากเอกสารหรือการวัด
-  - `orders-api` 35m = 4 × 8.73 MiB และ `orders-worker` 33m = 4 × 8.227 MiB วัดหลัง `POST /orders` ทีละ request 1,000 ครั้ง (2026-12-04)
+  - `orders-api` 35m = 4 × 8.73 MiB และ `orders-worker` 33m = 4 × 8.227 MiB วัดหลัง `POST /orders` ทีละ request 1,000 ครั้ง (2026-12-04/05 Asia/Bangkok)
     ยังไม่ได้ทดสอบ request พร้อมกันหลายตัว
   - `kafka-init` 368m = 4 × 92 MiB (peak จาก cgroup `memory.peak`)
   - Go runtime ไม่ได้ตั้ง `GOMEMLIMIT` ถ้าใช้หน่วยความจำเกิน limit container จะถูก OOM kill

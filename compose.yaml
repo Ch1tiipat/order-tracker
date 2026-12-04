@@ -61,7 +61,7 @@ services:
     healthcheck:
       # The redis image defines no healthcheck of its own.
       # -e is required: without it redis-cli exits 0 even when the reply is
-      # an error such as NOAUTH or WRONGPASS (tested on 8.12.0, 2026-12-02).
+      # an error such as NOAUTH or WRONGPASS (tested on 8.12.0, 2026-12-02 Asia/Bangkok).
       test: ["CMD", "redis-cli", "-e", "ping"]
       interval: 10s
       timeout: 3s
@@ -73,7 +73,7 @@ services:
     image: apache/kafka:4.4.0
     # Single-node KRaft: one process is both broker and controller.
     # Based on the official example docker/examples/.../single-node/plaintext
-    # (checked 2026-12-04). Env names: KAFKA_ + property with "." as "_".
+    # (checked 2026-12-04 Asia/Bangkok). Env names: KAFKA_ + property with "." as "_".
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -112,7 +112,7 @@ services:
     volumes:
       # Unprocessed events survive "docker compose down" (decision D7-B).
       - kafka-data:/var/lib/kafka/data
-    # First measurement with the owner's start value 1536m (2026-12-04):
+    # First measurement with the owner's start value 1536m (2026-12-04/05 Asia/Bangkok):
     # 413MiB idle, 435MiB after 1,000 events, about +100MiB while the
     # healthcheck JVM runs, cgroup memory.peak 542MiB.
     # Owner's choice after that measurement: 1g, the same as mongo.
@@ -152,7 +152,7 @@ services:
       - "1"
     restart: "no"
     # Measured peak 92MiB from the container's cgroup memory.peak, 2 runs
-    # (2026-12-04). Owner's rule: 4x the measured value = 368MiB.
+    # (2026-12-04/05 Asia/Bangkok). Owner's rule: 4x the measured value = 368MiB.
     mem_limit: 368m
 
   orders-api:
@@ -193,7 +193,7 @@ services:
     # in-flight requests before Docker sends SIGKILL.
     stop_grace_period: 15s
     # Step 4 (with the Kafka writer): measured 8.73MiB with docker stats after
-    # 1,000 POST /orders one at a time (2026-12-04; step 2 measured 7.621MiB).
+    # 1,000 POST /orders one at a time (2026-12-04/05 Asia/Bangkok; step 2 measured 7.621MiB).
     # Owner's rule: 4x the measured value = 34.92MiB, rounded up to whole MiB.
     mem_limit: 35m
 
@@ -222,7 +222,7 @@ services:
     # Longer than SHUTDOWN_TIMEOUT (10s), like orders-api.
     stop_grace_period: 15s
     # Measured 8.227MiB with docker stats after processing 1,000 events
-    # (2026-12-04). Owner's rule: 4x = 32.908MiB, rounded up to whole MiB.
+    # (2026-12-04/05 Asia/Bangkok). Owner's rule: 4x = 32.908MiB, rounded up to whole MiB.
     mem_limit: 33m
 
 volumes:
