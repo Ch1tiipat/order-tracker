@@ -347,8 +347,9 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
   ข้อความถัดไปใน partition เดียวกันจึงต้องรอจนกว่า MongoDB กลับมา
 - **Kafka ไม่มีการยืนยันตัวตนและไม่เข้ารหัส (PLAINTEXT):** ผูกพอร์ตไว้ที่ `127.0.0.1` เท่านั้น
   โปรแกรมใดบนเครื่องนี้ก็ส่งหรืออ่าน event ได้
-- **`kafka` ใช้ `mem_limit 1g` ซึ่งยังไม่ได้วัดซ้ำ:** วัดครั้งแรก (limit 1536m) ได้ peak 542 MiB (walkthrough-4 ข้อ 4.10)
-  เจ้าของเลือก 1g เท่ากับ mongo ต้องวัดซ้ำและตรวจ `OOMKilled` ด้วย limit นี้
+- **`kafka` ใช้ `mem_limit 1g`:** วัดครั้งแรก (limit 1536m) ได้ peak 542 MiB (walkthrough-4 ข้อ 4.10) เจ้าของจึงเลือก 1g เท่ากับ mongo
+  เจ้าของวัดเอง 2026-12-05 Asia/Bangkok หลัง POST 1,000 ครั้ง ที่ limit 1g: kafka 420.3→523 MiB (`docker stats`) และ `memory.peak` 601 MiB
+  ทุกบริการ `OOMKilled=false Restarts=0` ยังไม่ได้ทดสอบกับโหลดแบบพร้อมกันหลาย request
 - **healthcheck ของ `kafka` เปิด JVM ใหม่ทุก 15 วินาที:** ใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว นับรวมใน limit ของ `kafka`
 - **เวลาปิด `orders-worker` แกว่ง:** เจ้าของวัดได้ 0.4–7.4 วินาที (2026-12-05 Asia/Bangkok) ทุกครั้ง `ExitCode=0`
   `consumer.Close()` (`cmd/orders-worker/main.go` บรรทัด 117) ไม่มี timeout ของเราครอบ และรอ fetch ที่ค้างได้นานถึง `MaxWait` ของ kafka-go (ค่าตั้งต้น 10s)
@@ -383,7 +384,7 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 - **อิมเมจ distroless ปักด้วย digest:** distroless ไม่มีแท็กเวอร์ชัน อิมเมจจึงไม่ได้ security update เอง
   ต้องรัน `docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot` แล้วอัปเดต digest ใน `Dockerfile` ด้วยมือ
 - **memory limit ยังไม่ได้ทดสอบกับโหลดหนัก:**
-  - `mongo` 1g เป็นค่าเริ่มที่เจ้าของเลือก ไม่ได้มาจากเอกสารหรือการวัด
+  - `mongo` 1g เป็นค่าเริ่มที่เจ้าของเลือก ไม่ได้มาจากเอกสาร เจ้าของวัดเอง 2026-12-05 Asia/Bangkok หลัง POST 1,000 ครั้ง ได้ 319.2→468.4 MiB / 1GiB
   - `orders-api` 35m = 4 × 8.73 MiB และ `orders-worker` 33m = 4 × 8.227 MiB วัดหลัง `POST /orders` ทีละ request 1,000 ครั้ง (2026-12-04/05 Asia/Bangkok)
     ยังไม่ได้ทดสอบ request พร้อมกันหลายตัว
   - `kafka-init` 368m = 4 × 92 MiB (peak จาก cgroup `memory.peak`)

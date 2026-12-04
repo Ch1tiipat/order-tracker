@@ -116,7 +116,9 @@ services:
     # 413MiB idle, 435MiB after 1,000 events, about +100MiB while the
     # healthcheck JVM runs, cgroup memory.peak 542MiB.
     # Owner's choice after that measurement: 1g, the same as mongo.
-    # The owner re-measures with this limit and checks OOMKilled.
+    # Owner's re-measurement at 1g (2026-12-05 Asia/Bangkok, after 1,000
+    # POST /orders): 420.3->523MiB in docker stats, memory.peak 601MiB,
+    # OOMKilled=false, Restarts=0.
     mem_limit: 1g
     healthcheck:
       # The image has no healthcheck. This asks the broker for its API
