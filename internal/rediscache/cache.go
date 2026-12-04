@@ -110,6 +110,19 @@ func (c *Cache) Set(ctx context.Context, o order.Order) error {
 	return nil
 }
 
+// Delete removes the cached copy of an order, so the next GET reads MongoDB.
+// Deleting a key that does not exist is not an error.
+func (c *Cache) Delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	key := c.prefix + id
+	if err := c.client.Del(ctx, key).Err(); err != nil {
+		return fmt.Errorf("redis del %s: %w", key, err)
+	}
+	return nil
+}
+
 func toEntry(o order.Order) entry {
 	items := make([]entryItem, len(o.Items))
 	for i, it := range o.Items {

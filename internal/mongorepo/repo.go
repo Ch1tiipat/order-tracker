@@ -1,5 +1,5 @@
 // Package mongorepo stores orders in MongoDB. It implements the
-// httpapi.Repository and httpapi.Pinger interfaces.
+// httpapi.Repository and httpapi.Pinger interfaces, and worker.OrderStore.
 package mongorepo
 
 import (
@@ -10,6 +10,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"order-tracker/internal/order"
@@ -83,6 +84,60 @@ func (r *Repo) Get(ctx context.Context, id string) (order.Order, error) {
 		return order.Order{}, fmt.Errorf("find order %s: %w", id, err)
 	}
 	return fromDoc(doc), nil
+}
+
+// MarkProcessed changes the order from pending to processed and reports
+// whether this call changed it. It returns false, nil when the order is
+// not pending any more (an earlier event already processed it) or does
+// not exist.
+//
+// The check and the change are one UpdateOne: the filter only matches a
+// pending document, and MongoDB applies a single-document write atomically.
+// Two workers handling the same event at once therefore cannot both
+// change the order; the second one simply matches nothing.
+func (r *Repo) MarkProcessed(ctx context.Context, id string, now time.Time) (bool, error) {
+	objectID, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return false, order.ErrInvalidID
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	filter := bson.D{
+		{Key: "_id", Value: objectID},
+		{Key: "status", Value: order.StatusPending},
+	}
+	update := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: order.StatusProcessed},
+		{Key: "updatedAt", Value: now.UTC().Truncate(time.Millisecond)},
+	}}}
+	result, err := r.orders.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return false, fmt.Errorf("mark order %s processed: %w", id, err)
+	}
+	// The filter only matches pending orders and the update always sets a
+	// different status, so ModifiedCount equals MatchedCount here (0 or 1).
+	return result.ModifiedCount == 1, nil
+}
+
+// Exists reports whether an order with this id exists. The worker uses it
+// only to write a clearer log line after MarkProcessed returned false; it
+// does not decide anything with it.
+func (r *Repo) Exists(ctx context.Context, id string) (bool, error) {
+	objectID, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return false, order.ErrInvalidID
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	n, err := r.orders.CountDocuments(ctx, bson.D{{Key: "_id", Value: objectID}}, options.Count().SetLimit(1))
+	if err != nil {
+		return false, fmt.Errorf("count order %s: %w", id, err)
+	}
+	return n > 0, nil
 }
 
 // Ping checks that the primary answers within the timeout.
