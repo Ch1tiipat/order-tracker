@@ -42,6 +42,9 @@ func TestLoadUsesDefaults(t *testing.T) {
 	if cfg.KafkaTimeout != 2*time.Second {
 		t.Errorf("KafkaTimeout = %v, want 2s", cfg.KafkaTimeout)
 	}
+	if cfg.KafkaGroupID != "orders-worker" || cfg.WorkerHTTPAddr != ":8081" {
+		t.Errorf("KafkaGroupID=%q WorkerHTTPAddr=%q, want orders-worker and :8081", cfg.KafkaGroupID, cfg.WorkerHTTPAddr)
+	}
 }
 
 func TestLoadSplitsKafkaBrokers(t *testing.T) {

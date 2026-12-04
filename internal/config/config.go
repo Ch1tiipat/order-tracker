@@ -29,8 +29,13 @@ type Config struct {
 	// KafkaBrokers comes from KAFKA_BROKERS, a comma-separated list of
 	// host:port. Empty means orders-api sends no events.
 	KafkaBrokers []string
-	// KafkaTimeout limits sending one event.
+	// KafkaTimeout limits sending one event (orders-api) and committing one
+	// offset (orders-worker).
 	KafkaTimeout time.Duration
+	// KafkaGroupID is the consumer group of orders-worker.
+	KafkaGroupID string
+	// WorkerHTTPAddr is where orders-worker serves /healthz and /readyz.
+	WorkerHTTPAddr string
 }
 
 // Load builds a Config from environment variables.
@@ -44,7 +49,9 @@ func Load(getenv func(string) string) (Config, error) {
 		RedisAddr:     getenv("REDIS_ADDR"),
 		RedisPassword: getenv("REDIS_PASSWORD"),
 
-		KafkaBrokers: splitList(getenv("KAFKA_BROKERS")),
+		KafkaBrokers:   splitList(getenv("KAFKA_BROKERS")),
+		KafkaGroupID:   valueOrDefault(getenv("KAFKA_GROUP_ID"), "orders-worker"),
+		WorkerHTTPAddr: valueOrDefault(getenv("WORKER_HTTP_ADDR"), ":8081"),
 	}
 	if cfg.MongoURI == "" {
 		return Config{}, errors.New("MONGO_URI is required")
