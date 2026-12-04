@@ -1,4 +1,4 @@
-# Order Tracker, step 3: MongoDB + Redis (cache) + orders-api.
+# Order Tracker, step 4: MongoDB + Redis (cache) + Kafka + orders-api + orders-worker.
 # Values in ${...} come from the .env file next to this file (never committed).
 # ${VAR:?message} stops "docker compose" with the message if VAR is unset or empty.
 
@@ -61,7 +61,7 @@ services:
     healthcheck:
       # The redis image defines no healthcheck of its own.
       # -e is required: without it redis-cli exits 0 even when the reply is
-      # an error such as NOAUTH or WRONGPASS (tested on 8.12.0, 2026-12-02).
+      # an error such as NOAUTH or WRONGPASS (tested on 8.12.0, 2026-12-02 Asia/Bangkok).
       test: ["CMD", "redis-cli", "-e", "ping"]
       interval: 10s
       timeout: 3s
@@ -69,9 +69,99 @@ services:
       start_period: 10s
       start_interval: 2s
 
+  kafka:
+    image: apache/kafka:4.4.0
+    # Single-node KRaft: one process is both broker and controller.
+    # Based on the official example docker/examples/.../single-node/plaintext
+    # (checked 2026-12-04 Asia/Bangkok). Env names: KAFKA_ + property with "." as "_".
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # Three listeners, because clients in different places need different
+      # addresses (see README "Kafka listeners"):
+      #   PLAINTEXT       :19092  containers on the compose network (kafka:19092)
+      #   PLAINTEXT_HOST  :9092   programs on the Windows host (127.0.0.1:9092)
+      #   CONTROLLER      :29093  KRaft inside this container, not published
+      KAFKA_LISTENERS: CONTROLLER://:29093,PLAINTEXT_HOST://:9092,PLAINTEXT://:19092
+      # What the broker tells clients to connect to after the first contact.
+      # The example uses localhost; 127.0.0.1 matches the published port below.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_HOST://127.0.0.1:9092,PLAINTEXT://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      # "kafka" is this service's name (the example's "broker" is its own name).
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Internal topics default to 3 replicas, impossible with one broker.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics come only from kafka-init below, so a typo in a topic name
+      # fails instead of silently creating a new topic (decision D7).
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # The image declares this directory as a VOLUME and owns it as appuser.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # kafka-server-start.sh uses -Xmx1G -Xms1G only when this is empty.
+      # 512m is the starting value from CLAUDE.md, to be adjusted after measuring.
+      # Every Kafka CLI started inside this container inherits this value too.
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      # Unprocessed events survive "docker compose down" (decision D7-B).
+      - kafka-data:/var/lib/kafka/data
+    # First measurement with the owner's start value 1536m (2026-12-04/05 Asia/Bangkok):
+    # 413MiB idle, 435MiB after 1,000 events, about +100MiB while the
+    # healthcheck JVM runs, cgroup memory.peak 542MiB.
+    # Owner's choice after that measurement: 1g, the same as mongo.
+    # Owner's re-measurement at 1g (2026-12-05 Asia/Bangkok, after 1,000
+    # POST /orders): 420.3->523MiB in docker stats, memory.peak 601MiB,
+    # OOMKilled=false, Restarts=0.
+    mem_limit: 1g
+    healthcheck:
+      # The image has no healthcheck. This asks the broker for its API
+      # versions over the protocol, so it proves the broker answers.
+      # "env -u" drops KAFKA_HEAP_OPTS for this short JVM: otherwise it would
+      # inherit -Xms512m above. kafka-run-class.sh then uses its default -Xmx256M.
+      test: ["CMD", "env", "-u", "KAFKA_HEAP_OPTS", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "kafka:19092"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+      start_interval: 3s
+
+  # One-shot job: creates the topic, then exits 0.
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    # 3 partitions so step 5 can run up to 3 workers (decision D7).
+    # Partitions can be added later but never removed.
+    command:
+      - --bootstrap-server
+      - kafka:19092
+      - --create
+      - --if-not-exists
+      - --topic
+      - orders.created
+      - --partitions
+      - "3"
+      - --replication-factor
+      - "1"
+    restart: "no"
+    # Measured peak 92MiB from the container's cgroup memory.peak, 2 runs
+    # (2026-12-04/05 Asia/Bangkok). Owner's rule: 4x the measured value = 368MiB.
+    mem_limit: 368m
+
   orders-api:
-    build: .
-    image: order-tracker/orders-api:step3
+    build:
+      context: .
+      target: api
+    image: order-tracker/orders-api:step4
     # No env_file here on purpose: MONGO_URI in .env points to 127.0.0.1, which
     # inside this container means the container itself, not MongoDB.
     environment:
@@ -84,6 +174,9 @@ services:
       # .env (127.0.0.1:6379) is only for go run on the host.
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      # The PLAINTEXT listener for containers. KAFKA_BROKERS in .env
+      # (127.0.0.1:9092) is only for go run on the host.
+      KAFKA_BROKERS: kafka:19092
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -94,13 +187,48 @@ services:
         # Only wait for the container to start, not for the healthcheck:
         # the cache is optional and the API serves from MongoDB without it.
         condition: service_started
+      kafka-init:
+        # Start after the topic exists (which also means Kafka was healthy),
+        # so the first POSTs do not fail only because of start-up order.
+        condition: service_completed_successfully
     # Longer than the API's SHUTDOWN_TIMEOUT (10s), so the API can finish
     # in-flight requests before Docker sends SIGKILL.
     stop_grace_period: 15s
-    # Measured 7.621MiB with docker stats after 200 POST /orders (2026-11-30).
-    # Owner's rule: 4x the measured value = 30.484MiB, rounded up to whole MiB.
-    mem_limit: 31m
+    # Step 4 (with the Kafka writer): measured 8.73MiB with docker stats after
+    # 1,000 POST /orders one at a time (2026-12-04/05 Asia/Bangkok; step 2 measured 7.621MiB).
+    # Owner's rule: 4x the measured value = 34.92MiB, rounded up to whole MiB.
+    mem_limit: 35m
+
+  orders-worker:
+    build:
+      context: .
+      target: worker
+    image: order-tracker/orders-worker:step4
+    # Same values and same reasons as orders-api above.
+    environment:
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:?set MONGO_INITDB_ROOT_USERNAME in .env}:${MONGO_INITDB_ROOT_PASSWORD:?set MONGO_INITDB_ROOT_PASSWORD in .env}@mongo:27017/?authSource=admin
+      MONGO_DB: ${MONGO_DB:-orders}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      KAFKA_BROKERS: kafka:19092
+    ports:
+      # /healthz and /readyz of the worker (WORKER_HTTP_ADDR, default :8081).
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+    # Longer than SHUTDOWN_TIMEOUT (10s), like orders-api.
+    stop_grace_period: 15s
+    # Measured 8.227MiB with docker stats after processing 1,000 events
+    # (2026-12-04/05 Asia/Bangkok). Owner's rule: 4x = 32.908MiB, rounded up to whole MiB.
+    mem_limit: 33m
 
 volumes:
   # Survives "docker compose down". Deleted by "docker compose down -v".
   mongo-data:
+  # Kafka's messages, topics and committed offsets. Same rules as mongo-data.
+  kafka-data:

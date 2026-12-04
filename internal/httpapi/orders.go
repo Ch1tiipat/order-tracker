@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -74,8 +75,26 @@ func (a *API) createOrder(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, "save order", err)
 		return
 	}
+	newOrder.ID = id
+	a.publishOrderCreated(r.Context(), newOrder)
+
 	w.Header().Set("Location", "/orders/"+id)
 	writeJSON(w, http.StatusCreated, createOrderResponse{ID: id, Status: newOrder.Status})
+}
+
+// publishOrderCreated sends the event of a saved order. A failure never
+// changes the response: the order is already in MongoDB, so the client
+// still gets 201 and the order stays pending (README policy 4).
+func (a *API) publishOrderCreated(requestCtx context.Context, o order.Order) {
+	if a.publisher == nil {
+		return
+	}
+	// WithoutCancel keeps the values of the request context but not its
+	// cancellation: if the client disconnects now, the event is still sent.
+	// The publisher adds its own timeout (KAFKA_TIMEOUT).
+	if err := a.publisher.PublishOrderCreated(context.WithoutCancel(requestCtx), o); err != nil {
+		a.logger.Error("publish orders.created failed, order stays pending", "orderId", o.ID, "error", err)
+	}
 }
 
 // decodeJSONBody reads one JSON object into dst. On failure it returns the

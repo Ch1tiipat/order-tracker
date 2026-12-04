@@ -17,6 +17,7 @@ import (
 
 	"order-tracker/internal/config"
 	"order-tracker/internal/httpapi"
+	"order-tracker/internal/kafkabus"
 	"order-tracker/internal/mongorepo"
 	"order-tracker/internal/rediscache"
 )
@@ -61,7 +62,19 @@ func run(logger *slog.Logger) error {
 		logger.Warn("REDIS_ADDR is empty, order cache disabled")
 	}
 
-	api := httpapi.New(repo, repo, cache, logger, time.Now)
+	// Events are optional in the same way. With KAFKA_BROKERS empty the
+	// publisher stays nil and POST /orders sends no event.
+	var publisher httpapi.EventPublisher
+	var kafkaPublisher *kafkabus.Publisher
+	if len(cfg.KafkaBrokers) > 0 {
+		kafkaPublisher = kafkabus.NewPublisher(cfg.KafkaBrokers, cfg.KafkaTimeout)
+		publisher = kafkaPublisher
+		logger.Info("order events enabled", "kafkaBrokers", cfg.KafkaBrokers, "timeout", cfg.KafkaTimeout.String())
+	} else {
+		logger.Warn("KAFKA_BROKERS is empty, order events disabled")
+	}
+
+	api := httpapi.New(repo, repo, cache, publisher, logger, time.Now)
 	server := &http.Server{
 		Addr:    cfg.HTTPAddr,
 		Handler: api.Routes(),
@@ -81,6 +94,7 @@ func run(logger *slog.Logger) error {
 	select {
 	case err := <-serverErr:
 		// The server stopped by itself, for example because the port is in use.
+		closePublisher(kafkaPublisher, logger)
 		closeRedis(redisClient)
 		_ = client.Disconnect(context.Background())
 		return err
@@ -90,13 +104,14 @@ func run(logger *slog.Logger) error {
 
 	// Graceful shutdown: stop accepting new connections and wait for
 	// in-flight requests to finish, but never longer than ShutdownTimeout.
-	// Redis and MongoDB are closed last, because in-flight requests may still use them.
+	// Kafka, Redis and MongoDB are closed last, because in-flight requests may still use them.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if err := <-serverErr; !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
 		shutdownErr = err
 	}
+	closePublisher(kafkaPublisher, logger)
 	closeRedis(redisClient)
 	if err := client.Disconnect(shutdownCtx); err != nil && shutdownErr == nil {
 		shutdownErr = err
@@ -106,6 +121,17 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("orders-api stopped cleanly")
 	return nil
+}
+
+// closePublisher flushes and closes the Kafka writer. Every send already
+// waited for its result, so a close error is only logged.
+func closePublisher(p *kafkabus.Publisher, logger *slog.Logger) {
+	if p == nil {
+		return
+	}
+	if err := p.Close(); err != nil {
+		logger.Warn("close kafka publisher", "error", err)
+	}
 }
 
 // closeRedis closes the Redis connection pool. A close error only means

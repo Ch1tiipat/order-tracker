@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,17 @@ type Config struct {
 	RedisTimeout time.Duration
 	// CacheTTL is how long a cached order lives in Redis.
 	CacheTTL time.Duration
+
+	// KafkaBrokers comes from KAFKA_BROKERS, a comma-separated list of
+	// host:port. Empty means orders-api sends no events.
+	KafkaBrokers []string
+	// KafkaTimeout limits sending one event (orders-api) and committing one
+	// offset (orders-worker).
+	KafkaTimeout time.Duration
+	// KafkaGroupID is the consumer group of orders-worker.
+	KafkaGroupID string
+	// WorkerHTTPAddr is where orders-worker serves /healthz and /readyz.
+	WorkerHTTPAddr string
 }
 
 // Load builds a Config from environment variables.
@@ -36,6 +48,10 @@ func Load(getenv func(string) string) (Config, error) {
 
 		RedisAddr:     getenv("REDIS_ADDR"),
 		RedisPassword: getenv("REDIS_PASSWORD"),
+
+		KafkaBrokers:   splitList(getenv("KAFKA_BROKERS")),
+		KafkaGroupID:   valueOrDefault(getenv("KAFKA_GROUP_ID"), "orders-worker"),
+		WorkerHTTPAddr: valueOrDefault(getenv("WORKER_HTTP_ADDR"), ":8081"),
 	}
 	if cfg.MongoURI == "" {
 		return Config{}, errors.New("MONGO_URI is required")
@@ -55,7 +71,24 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.CacheTTL, err = parsePositiveDuration("CACHE_TTL", getenv("CACHE_TTL"), 30*time.Second); err != nil {
 		return Config{}, err
 	}
+	// Proposed in the step 4 plan and accepted by the owner, not measured: 2s. It must stay below the HTTP
+	// server's WriteTimeout (10s) because POST waits for the send.
+	if cfg.KafkaTimeout, err = parsePositiveDuration("KAFKA_TIMEOUT", getenv("KAFKA_TIMEOUT"), 2*time.Second); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// splitList turns "a:1, b:2" into ["a:1", "b:2"] and skips empty parts,
+// so an empty value gives an empty (nil) list.
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func valueOrDefault(value, fallback string) string {

@@ -141,3 +141,31 @@ func TestKeyExpiresAfterTTL(t *testing.T) {
 		t.Fatalf("Get after TTL: found=%v err=%v, want not found", found, err)
 	}
 }
+
+func TestDeleteRemovesKey(t *testing.T) {
+	cache, prefix := newTestCache(t, time.Minute)
+	ctx := context.Background()
+	o := sampleOrder(t)
+
+	if err := cache.Set(ctx, o); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := cache.Delete(ctx, o.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	n, err := cache.client.Exists(ctx, prefix+o.ID).Result()
+	if err != nil {
+		t.Fatalf("Exists: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("key %s still exists after Delete", prefix+o.ID)
+	}
+}
+
+func TestDeleteMissingKeyIsNotAnError(t *testing.T) {
+	cache, _ := newTestCache(t, time.Minute)
+
+	if err := cache.Delete(context.Background(), "ffffffffffffffffffffffff"); err != nil {
+		t.Errorf("Delete of a missing key: %v, want nil", err)
+	}
+}

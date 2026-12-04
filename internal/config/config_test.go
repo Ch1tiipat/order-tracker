@@ -36,6 +36,33 @@ func TestLoadUsesDefaults(t *testing.T) {
 	if cfg.CacheTTL != 30*time.Second {
 		t.Errorf("CacheTTL = %v, want 30s", cfg.CacheTTL)
 	}
+	if len(cfg.KafkaBrokers) != 0 {
+		t.Errorf("KafkaBrokers = %q, want empty (events off)", cfg.KafkaBrokers)
+	}
+	if cfg.KafkaTimeout != 2*time.Second {
+		t.Errorf("KafkaTimeout = %v, want 2s", cfg.KafkaTimeout)
+	}
+	if cfg.KafkaGroupID != "orders-worker" || cfg.WorkerHTTPAddr != ":8081" {
+		t.Errorf("KafkaGroupID=%q WorkerHTTPAddr=%q, want orders-worker and :8081", cfg.KafkaGroupID, cfg.WorkerHTTPAddr)
+	}
+}
+
+func TestLoadSplitsKafkaBrokers(t *testing.T) {
+	cfg, err := Load(fakeEnv(map[string]string{
+		"MONGO_URI":     "mongodb://example",
+		"KAFKA_BROKERS": " kafka:19092, ,other:9092 ",
+		"KAFKA_TIMEOUT": "500ms",
+	}))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	want := []string{"kafka:19092", "other:9092"}
+	if len(cfg.KafkaBrokers) != len(want) || cfg.KafkaBrokers[0] != want[0] || cfg.KafkaBrokers[1] != want[1] {
+		t.Errorf("KafkaBrokers = %q, want %q", cfg.KafkaBrokers, want)
+	}
+	if cfg.KafkaTimeout != 500*time.Millisecond {
+		t.Errorf("KafkaTimeout = %v, want 500ms", cfg.KafkaTimeout)
+	}
 }
 
 func TestLoadReadsValues(t *testing.T) {
@@ -75,6 +102,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"negative shutdown":  {"MONGO_URI": "mongodb://example", "SHUTDOWN_TIMEOUT": "-1s"},
 		"zero cache TTL":     {"MONGO_URI": "mongodb://example", "CACHE_TTL": "0s"},
 		"bad redis timeout":  {"MONGO_URI": "mongodb://example", "REDIS_TIMEOUT": "fast"},
+		"zero kafka timeout": {"MONGO_URI": "mongodb://example", "KAFKA_TIMEOUT": "0s"},
 	}
 	for name, env := range tests {
 		t.Run(name, func(t *testing.T) {
