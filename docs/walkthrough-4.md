@@ -88,7 +88,9 @@ Branch: `step-4-kafka` แยกออกมาจาก `chore/gitattributes-go
    - ถ้าข้อความนั้นอยู่ระหว่างรอ retry จะออกโดยไม่ commit
 3. `consumer.Close()` แล้ว `healthServer.Shutdown` แล้วปิด Redis แล้ว `Disconnect` MongoDB
 4. log `orders-worker stopped cleanly` (เวลาที่ใช้ วัดเองในข้อ 4.8)
-   ส่วนใหญ่เป็นเวลาที่ `consumer.Close()` ใช้ ผมยังไม่ได้ตรวจในโค้ดของ kafka-go ว่าช่วงนั้นทำอะไร
+   `consumer.Close()` รอให้ goroutine ที่อ่านแต่ละ partition จบก่อน (kafka-go `reader.go` บรรทัด 767)
+   goroutine ที่ค้างอยู่ใน fetch แบบ long poll จะจบเมื่อ broker ตอบ หรือเมื่อครบ `MaxWait` (บรรทัด 1495–1497)
+   เวลาปิดจึงไม่เท่ากันทุกครั้ง รายละเอียดอยู่ใน `docs/answers/step-4.md` ข้อ 4.8
 
 ### 2.7 `docker compose up -d --wait`
 1. `mongo`, `redis` และ `kafka` เริ่มพร้อมกัน

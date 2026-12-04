@@ -350,6 +350,9 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 - **`kafka` ใช้ `mem_limit 1g` ซึ่งยังไม่ได้วัดซ้ำ:** วัดครั้งแรก (limit 1536m) ได้ peak 542 MiB (walkthrough-4 ข้อ 4.10)
   เจ้าของเลือก 1g เท่ากับ mongo ต้องวัดซ้ำและตรวจ `OOMKilled` ด้วย limit นี้
 - **healthcheck ของ `kafka` เปิด JVM ใหม่ทุก 15 วินาที:** ใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว นับรวมใน limit ของ `kafka`
+- **เวลาปิด `orders-worker` แกว่ง:** เจ้าของวัดได้ 0.4–7.4 วินาที (2026-12-05 Asia/Bangkok) ทุกครั้ง `ExitCode=0`
+  `consumer.Close()` (`cmd/orders-worker/main.go` บรรทัด 117) ไม่มี timeout ของเราครอบ และรอ fetch ที่ค้างได้นานถึง `MaxWait` ของ kafka-go (ค่าตั้งต้น 10s)
+  ดูรายละเอียดใน `docs/answers/step-4.md` ข้อ 4.8
 - **`orders-worker` ไม่มี healthcheck ใน compose:** เหตุผลเดียวกับ `orders-api` (distroless) ดูได้จาก `curl.exe http://127.0.0.1:8081/readyz`
 - **รหัสผ่าน MongoDB มองเห็นได้ผ่าน `docker inspect`:** ขั้น 1 ส่งรหัสด้วย `docker run --env-file .env`
   ส่วนขั้น 2 ส่งผ่าน `environment:` ใน `compose.yaml` ทั้งสองแบบทำให้รหัสผ่านกลายเป็น environment variable ของ container

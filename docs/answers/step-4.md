@@ -58,9 +58,22 @@
 - ปัญหา stale cache **ลดลง** แต่ race ในหัวข้อ "ช่องว่างของ cache เก่า" ของ README ยังอยู่
 
 ### 4.8 graceful shutdown
-- `docker compose stop` ใช้ 4.1s ไม่ถึง 15s
-- log มี `shutdown signal received` แล้ว `orders-worker stopped cleanly` ห่างกันประมาณ 3.5s
-  ส่วนใหญ่เป็นเวลาที่ `consumer.Close()` ใช้ ผมยังไม่ได้ตรวจในโค้ดของ kafka-go ว่าช่วงนั้นทำอะไร
+- Claude Code: `docker compose stop` ใช้ 4.1s และ log `shutdown signal received` ห่างจาก `orders-worker stopped cleanly` ประมาณ 3.5s
+- เจ้าของ (2026-12-05 Asia/Bangkok): `docker stop` ใช้ 0.4 / 5.0 / 6.9 / 7.3 / 7.4 วินาที และ Ctrl+C บน Windows 3.9 วินาที
+  ทุกครั้ง `ExitCode=0` และมี log `stopped cleanly`
+- ทุกครั้งไม่ถึง `stop_grace_period` 15s เวลาแกว่งมาก
+
+**เวลาหมดไปกับอะไร (อ่านจากโค้ด ยังไม่ได้จับเวลาแยกแต่ละช่วง):**
+- `cmd/orders-worker/main.go` บรรทัด 109–116: รอ loop จบ ซึ่งเร็ว เพราะ `FetchMessage` คืนค่าทันทีเมื่อ ctx ถูกยกเลิก
+- บรรทัด 117: `consumer.Close()` ไม่มี timeout ของเราครอบ ช่วงนี้น่าจะกินเวลาส่วนใหญ่
+- kafka-go `reader.go` บรรทัด 765–770: `Reader.Close` เรียก `cancel`, `stop` แล้ว `r.join.Wait()` และรอ `r.done`
+- `r.join` นับ goroutine ที่อ่านแต่ละ partition (บรรทัด 1193–1196)
+  goroutine นี้อาจค้างใน `conn.ReadBatchWith` ซึ่งตั้ง read deadline เป็น `MaxWait` (บรรทัด 1495–1497) และไม่ได้รับ ctx
+  `MaxWait` ค่าตั้งต้น 10s (บรรทัด 656) และ `consumer.go` ไม่ได้ตั้งค่านี้
+- `r.done` ปิดเมื่อ `Reader.run` จบ (บรรทัด 292–293) ซึ่งเรียก `cg.Close()` แล้วรอ consumer group ออก
+  `consumergroup.go` บรรทัด 735–737 เรียก `leaveGroup` ซึ่งเปิด connection ใหม่ไปหา coordinator (บรรทัด 1215–1235)
+- ข้อสรุป: เวลาแกว่งได้ตั้งแต่เกือบ 0 ถึงประมาณ `MaxWait` บวกเวลา `leaveGroup` ตรงกับ 0.4–7.4 วินาทีที่วัดได้
+  แต่ยังไม่ได้จับเวลาแยกแต่ละช่วงเพื่อยืนยัน
 
 ### 4.9 go run จาก Windows
 **ยังไม่ได้รันทั้งระบบ** เพราะต้องใช้ `MONGO_URI` จาก `.env` ซึ่งผมไม่อ่าน
