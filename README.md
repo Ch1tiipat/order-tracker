@@ -2,6 +2,7 @@
 
 REST API สำหรับสร้างและดูคำสั่งซื้อ (order) เขียนด้วย Go เก็บข้อมูลใน MongoDB
 และใช้ Redis เป็น cache ของ `GET /orders/{id}` (ขั้น 3)
+หลังสร้าง order แล้ว API ส่ง event ไป Kafka และ `orders-worker` เปลี่ยนสถานะเป็น `processed` (ขั้น 4)
 เป็นโปรเจกต์ฝึกงาน (learning project)
 
 > **ใครเป็นคนสร้าง:** โค้ดและเอกสารในโปรเจกต์นี้สร้างด้วย Claude Code (AI coding agent)
@@ -104,8 +105,14 @@ Response header `X-Cache` (ขั้น 3) บอกว่าคำตอบม�
 
 #### `GET /readyz`: พร้อมรับงานไหม (readiness)
 
-ping MongoDB ภายในเวลา `DB_TIMEOUT` **ไม่เช็ก Redis**
+ping MongoDB ภายในเวลา `DB_TIMEOUT` **ไม่เช็ก Redis และไม่เช็ก Kafka**
 เหตุผล: Redis เป็นแค่ cache ถ้า Redis ล่ม API ยังตอบจาก MongoDB ได้ จึงไม่ควรถูกถอดออกจากการรับงาน
+Kafka ก็เช่นกัน: นโยบายข้อ 4 ให้ POST ตอบ 201 ได้แม้ Kafka ล่ม (decision D5)
+
+#### `orders-worker`: `GET /healthz` และ `GET /readyz` (พอร์ต 8081)
+
+รูปแบบเดียวกับ API: `/healthz` ตอบ 200 เสมอ และ `/readyz` ping MongoDB (ไม่เช็ก Kafka เพราะ reader ต่อใหม่เอง)
+มีไว้ให้ probe ของ Kubernetes ในขั้น 5 เพราะอิมเมจ distroless รันคำสั่งข้างในไม่ได้
 
 | รหัส | ความหมาย |
 |---|---|
@@ -132,10 +139,11 @@ ping MongoDB ภายในเวลา `DB_TIMEOUT` **ไม่เช็ก Re
 ถ้าเรียก method ที่ไม่รองรับ (เช่น `DELETE /orders`) `net/http` ของ Go จะตอบ 405 เอง
 body ของกรณีนี้เป็นข้อความธรรมดา ไม่ใช่รูปแบบด้านบน (ดู Known limitations)
 
-### 3. Event `orders.created` (ขั้น 4 จะส่งจริง ขั้น 1 เขียนไว้เป็นสัญญาเท่านั้น)
+### 3. Event `orders.created` (ส่งจริงตั้งแต่ขั้น 4)
 
-- topic: `orders.created`
+- topic: `orders.created` มี 3 partition, replication factor 1 (มี broker เดียว)
 - key: `orderId` ใช้ key นี้เพื่อให้ event ของ order เดียวกันลง partition เดียวกันเสมอ
+  ฝั่งส่งใช้ hash แบบ murmur2 (`kafka.Murmur2Balancer`) ซึ่งเป็นแบบเดียวกับ client ภาษา Java
 - value:
 
 ```json
@@ -145,13 +153,43 @@ body ของกรณีนี้เป็นข้อความธรรม
 event ไม่มี `items` เพราะ worker อ่านรายละเอียดจากฐานข้อมูลได้เอง
 `schemaVersion` มีไว้ให้เปลี่ยนรูปแบบ event ในอนาคตได้โดย consumer รู้ว่ากำลังอ่านรุ่นไหน
 
+**ฝั่งอ่าน (`orders-worker`, consumer group `orders-worker`):**
+
+การส่งเป็นแบบ at-least-once หมายความว่า event หนึ่งตัวอาจมาถึง worker มากกว่า 1 ครั้ง
+(เช่น worker ดับหลังอัปเดต MongoDB แต่ก่อน commit offset) worker จึงต้องรับ event ซ้ำได้:
+
+- อัปเดตด้วย `UpdateOne` คำสั่งเดียว filter `{_id, status: "pending"}` แล้ว `$set` `status: "processed"` และ `updatedAt`
+  event ซ้ำจึงไม่เปลี่ยนอะไร (`ModifiedCount = 0`)
+- หลังอัปเดต ลบ key `order:v1:<orderId>` ใน Redis (ลบทุกครั้ง แม้ event ซ้ำ)
+- commit offset หลังประมวลผลเสร็จเท่านั้น
+
+| ข้อความ | ทำอะไร | commit? |
+|---|---|---|
+| ปกติ (order ยัง `pending`) | เปลี่ยนเป็น `processed` แล้วลบ key | commit |
+| event ซ้ำ หรือ order ไม่มีอยู่ | ไม่เปลี่ยนอะไร log ว่า `already processed` หรือ `not found` แล้วลบ key | commit |
+| JSON พัง, `schemaVersion` ไม่ใช่ 1, `orderId` ผิดรูปแบบ | log error แล้วข้าม (ยังไม่มี DLQ) | commit |
+| MongoDB ล่มหรือ timeout | ลองข้อความเดิมซ้ำ รอ 200ms แล้วเพิ่มทีละเท่าจนถึง 5s ไม่ไปข้อความถัดไป | ไม่ commit จนกว่าจะสำเร็จ |
+| ลบ key ใน Redis ไม่สำเร็จ | log warn แล้วพึ่ง `CACHE_TTL` | commit |
+| commit offset ไม่สำเร็จ | log error แล้วทำต่อ ถ้าได้ข้อความเดิมอีกครั้งก็ไม่เสียหาย | – |
+
+ที่ต้องลองข้อความเดิมซ้ำแทนการข้ามไป: Kafka เก็บ offset เดียวต่อ partition
+ถ้า commit ข้อความถัดไป จะนับว่าข้อความที่ล้มเหลวทำเสร็จแล้วด้วย และ order นั้นจะค้าง `pending`
+
 ### 4. นโยบายเมื่อบันทึก MongoDB สำเร็จแต่ส่ง Kafka ไม่สำเร็จ (ใช้ตั้งแต่ขั้น 4)
 
 1. ตอบ client ด้วย 201 ตามปกติ เพราะ order ถูกบันทึกแล้วจริง
-2. log error พร้อม `orderId`
+2. log error พร้อม `orderId` (ข้อความ `publish orders.created failed, order stays pending`)
 3. order นั้นจะอยู่ในสถานะ `pending` และ **ไม่มีส่วนใดของระบบส่ง event ซ้ำให้**
    order นั้นจะค้างเป็น `pending` จนกว่าจะมีคนแก้ด้วยมือ หรือจนกว่าจะทำ reconciler (ขั้น 4b)
    ขั้น 4b ยังไม่อยู่ในแผน จะทำเมื่อเจ้าของสั่งเท่านั้น
+
+การส่งรอได้นานสูงสุด `KAFKA_TIMEOUT` (ค่าตั้งต้น 2s) และไม่ถูกยกเลิกแม้ client ตัดการเชื่อมต่อไปก่อน
+
+**log error ไม่ได้แปลว่า event หายแน่นอน:** เอกสารของ kafka-go เขียนไว้ว่าเมื่อ timeout
+"no guarantees made on whether messages were written"
+วันที่ 2026-12-04 ทดสอบโดยปิด Kafka แล้ว POST 4 ครั้ง ทั้ง 4 ครั้งได้ 201 และ log error
+หลังเปิด Kafka กลับมา 3 order ค้าง `pending` แต่ 1 order (ตัวสุดท้าย) ถูกส่งไปทีหลังและกลายเป็น `processed`
+ข้อสรุปคือ log ข้อนี้แปลว่า "อาจไม่ได้ส่ง" ต้องเปิดดู order จริงก่อนแก้ด้วยมือ (ดู walkthrough-4 ข้อ 4.6)
 
 ### 5. Configuration (environment variable)
 
@@ -168,7 +206,10 @@ event ไม่มี `items` เพราะ worker อ่านรายละ
 | `REDIS_TIMEOUT` | ไม่ต้อง | `200ms` | เวลาสูงสุดของการเรียก Redis แต่ละครั้ง (เลือกเอง ไม่ได้วัด) |
 | `CACHE_TTL` | ไม่ต้อง | `30s` | อายุของ order ใน Redis (เลือกเอง ไม่ได้วัด) |
 | `REDIS_TEST_ADDR`, `REDIS_TEST_PASSWORD` | เฉพาะตอนรัน integration test ของ Redis | – | ถ้าไม่ตั้ง `REDIS_TEST_ADDR` เทสต์จะ skip |
-| `KAFKA_BROKERS` | ขั้น 4 | – | ยังไม่ใช้ในขั้น 1 |
+| `KAFKA_BROKERS` | ต้องสำหรับ worker | ว่าง | `host:port` ของ Kafka คั่นด้วย `,` ถ้าว่าง API ไม่ส่ง event และ worker ไม่ยอมเริ่ม |
+| `KAFKA_TIMEOUT` | ไม่ต้อง | `2s` | เวลาสูงสุดของการส่ง event 1 ครั้ง (API) และการ commit 1 ครั้ง (worker) เลือกตามแผนขั้น 4 ยังไม่ได้วัด |
+| `KAFKA_GROUP_ID` | ไม่ต้อง | `orders-worker` | consumer group ของ worker |
+| `WORKER_HTTP_ADDR` | ไม่ต้อง | `:8081` | ที่อยู่ของ `/healthz` และ `/readyz` ของ worker |
 
 ค่าลับ (รหัสผ่าน) เก็บใน `.env` ซึ่ง git ไม่ติดตาม (อยู่ใน `.gitignore`)
 ไฟล์ที่ commit คือ `.env.example` ซึ่งมีแค่ชื่อตัวแปรและค่าตัวอย่างที่ไม่ใช่รหัสจริง
@@ -189,15 +230,18 @@ MongoDB เป็นข้อมูลหลักเสมอ ส่วน Redi
 
 ถ้าข้อมูลใน MongoDB เปลี่ยน แต่ key ใน Redis ยังไม่หมดอายุ `GET` จะเห็นค่าเก่าได้นานสูงสุด `CACHE_TTL`
 - ขั้น 3 ยังไม่มี endpoint ที่แก้ order ช่องว่างนี้จึงเกิดเมื่อแก้ MongoDB ตรงๆ เท่านั้น (ดู walkthrough-3 ข้อ 4.5)
-- ขั้น 4 worker จะเปลี่ยน `pending` เป็น `processed` แล้วลบ key แต่ยังมีช่องว่าง 2 แบบ:
+- ขั้น 4 worker เปลี่ยน `pending` เป็น `processed` แล้วลบ key ทำให้ปัญหานี้**ลดลง แต่ยังไม่หมด**
+  (ทดสอบแล้วใน walkthrough-4 ข้อ 4.7: หลัง worker ทำงาน key หายและ GET ได้ `MISS` + `processed`)
+  ยังมีช่องว่าง 2 แบบ:
   1. **race:** request A ไม่เจอใน cache แล้วอ่าน `pending` จาก MongoDB → worker อัปเดตเป็น `processed` และลบ key →
      A เขียน `pending` ลง Redis ทีหลัง ผลคือค่าเก่าค้างได้นานสูงสุด `CACHE_TTL`
   2. **ลบ key ไม่สำเร็จ:** ถ้า Redis ล่มหรือ timeout ตอน worker ลบ key ค่าเก่าค้างได้นานสูงสุด `CACHE_TTL`
+     (worker log warn แล้ว commit ต่อ ไม่ลองลบซ้ำ: decision D3)
 - TTL จึงเป็นเพดานของความเก่า ยิ่ง TTL สั้น ค่าเก่าค้างสั้น แต่ request ไปถึง MongoDB บ่อยขึ้น
 
 ---
 
-## รันทั้งระบบด้วย docker compose (ขั้น 2–3)
+## รันทั้งระบบด้วย docker compose (ขั้น 2–4)
 
 ต้องมี Docker Desktop ที่เปิดอยู่ และไฟล์ `.env` (copy จาก `.env.example` แล้วแก้ค่า บันทึกเป็น LF)
 compose อ่าน `.env` ข้าง `compose.yaml` เองเพื่อแทนค่า `${...}` และไม่ส่งไฟล์นี้ทั้งไฟล์เข้า container
@@ -206,11 +250,17 @@ compose อ่าน `.env` ข้าง `compose.yaml` เองเพื่อ
 |---|---|---|---|
 | `mongo` | `mongo:9.0.8-resolute` (`--wiredTigerCacheSizeGB 0.5`) | `127.0.0.1:27017` | `1g` |
 | `redis` | `redis:8.12.0-trixie` (ไม่มี persistence, `maxmemory 64mb`, `allkeys-lru`, มีรหัสผ่าน) | `127.0.0.1:6379` | `128m` |
-| `orders-api` | build จาก `Dockerfile` (distroless, ผู้ใช้ uid 65532) แท็ก `step3` | `127.0.0.1:8080` | `31m` |
+| `kafka` | `apache/kafka:4.4.0` (KRaft โหนดเดียว, heap `-Xmx512m -Xms512m`) | `127.0.0.1:9092` | `1536m` (ค่าเริ่มของเจ้าของ รอปรับ) |
+| `kafka-init` | `apache/kafka:4.4.0` สร้าง topic `orders.created` แล้วจบ (Exited 0) | – | `368m` |
+| `orders-api` | build จาก `Dockerfile` target `api` (distroless, ผู้ใช้ uid 65532) แท็ก `step4` | `127.0.0.1:8080` | `35m` |
+| `orders-worker` | build จาก `Dockerfile` target `worker` แท็ก `step4` | `127.0.0.1:8081` (health) | `33m` |
 
 ขั้น 3 ต้องเพิ่ม `REDIS_PASSWORD` (ตัวอักษรและตัวเลขเท่านั้น) ใน `.env`
 ถ้าไม่มี **ทุกคำสั่ง** `docker compose` (รวม `ps`, `logs`, `exec`, `down`) จะหยุดด้วย
 `required variable REDIS_PASSWORD is missing a value`
+
+ขั้น 4 ต้องเพิ่ม `KAFKA_BROKERS=127.0.0.1:9092` ใน `.env` (ใช้กับ `go run` เท่านั้น ไม่ใช่รหัสผ่าน)
+ถ้าไม่ใส่ compose ยังทำงานได้ เพราะ `compose.yaml` ตั้ง `KAFKA_BROKERS` ของ container เอง
 
 คำสั่ง (PowerShell ที่โฟลเดอร์โปรเจกต์):
 
@@ -219,6 +269,8 @@ docker compose config --quiet     # ตรวจไฟล์และตัว�
 docker compose up -d --build --wait
 docker compose ps
 docker compose logs orders-api
+docker compose logs orders-worker
+docker compose exec kafka env -u KAFKA_HEAP_OPTS /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --group orders-worker
 docker compose exec mongo mongosh -u <ชื่อผู้ใช้> -p --authenticationDatabase admin orders
 docker compose exec redis redis-cli   # รหัสมาจาก REDISCLI_AUTH ใน container ไม่ต้องพิมพ์
 docker compose down               # ลบ container และ network ข้อมูลยังอยู่ใน volume
@@ -233,18 +285,54 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
 - ใน compose `orders-api` ต่อ MongoDB ที่ `mongo:27017` โดย `compose.yaml` ประกอบ `MONGO_URI` จาก `MONGO_INITDB_ROOT_*`
   ส่วน `MONGO_URI` ใน `.env` (ที่ชี้ `127.0.0.1`) ใช้เฉพาะตอนรัน `go run` บนเครื่อง
 - ข้อมูล MongoDB อยู่ใน named volume `order-tracker_mongo-data`
+- ข้อมูล Kafka (ข้อความ, topic, offset ที่ commit แล้ว) อยู่ใน named volume `order-tracker_kafka-data`
+- `orders-api` และ `orders-worker` เริ่มหลัง `kafka-init` จบด้วย exit 0
+  (`service_completed_successfully`) ซึ่ง `kafka-init` เองรอ healthcheck ของ `kafka` ผ่านก่อน
+- healthcheck ของ `kafka` คือ `kafka-broker-api-versions.sh` ซึ่งถาม broker ผ่าน protocol จริง
+  คำสั่งนี้เปิด JVM ใหม่ทุก 15 วินาที วัดได้ว่าใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว (2026-12-04)
+- **CLI ของ Kafka ใน container `kafka` สืบทอด `KAFKA_HEAP_OPTS` (`-Xms512m`)** (ตรวจด้วย `ps`)
+  healthcheck และคำสั่งใน walkthrough จึงขึ้นต้นด้วย `env -u KAFKA_HEAP_OPTS` เพื่อใช้ค่าตั้งต้นของ script (`-Xmx256M`)
+
+### Kafka listener: client ต่ออะไร ขึ้นกับว่า client รันอยู่ที่ไหน
+
+client ของ Kafka ต่อสองจังหวะ: (1) ต่อที่อยู่ใน `KAFKA_BROKERS` (2) broker ตอบกลับด้วย advertised address
+แล้ว client ต่อไปที่ address นั้นจริง advertised address จึงต้องใช้ได้จากที่ที่ client รันอยู่
+
+| client | รันที่ไหน | `KAFKA_BROKERS` | broker ตอบกลับ |
+|---|---|---|---|
+| `go run ./cmd/orders-api`, `go run ./cmd/orders-worker` | Windows | `127.0.0.1:9092` (จาก `.env`) | `127.0.0.1:9092` (listener `PLAINTEXT_HOST`) |
+| container `orders-api`, `orders-worker` | เครือข่ายของ compose | `kafka:19092` (ตั้งใน `compose.yaml`) | `kafka:19092` (listener `PLAINTEXT`) |
+| controller (KRaft) | ใน container `kafka` | – | `kafka:29093` (listener `CONTROLLER` ไม่ publish) |
+
+ตรวจแล้ว (2026-12-04): โปรแกรมบน Windows ต่อ `127.0.0.1:9092` แล้วได้รายชื่อ broker เป็น `127.0.0.1:9092` และอ่าน event ได้
+ถ้า container ใช้ `127.0.0.1:9092` จะต่อหาตัวเอง ถ้า Windows ใช้ `kafka:19092` จะแปลงชื่อไม่ได้
 
 ---
 
 ## Known limitations
 
-- **Event อาจหาย และ order อาจค้าง `pending`:** ถ้าส่ง Kafka ไม่สำเร็จหลังบันทึก MongoDB แล้ว
-  ไม่มีตัวส่งซ้ำ (ดูนโยบายข้อ 4) ทางแก้ที่ยังไม่ได้ทำคือ transactional outbox + reconciler (ขั้น 4b)
+- **Event อาจหาย และ order อาจค้าง `pending`:** API บันทึก MongoDB แล้วค่อยส่ง Kafka (สองขั้นตอน ไม่ใช่ transaction เดียว)
+  ถ้าส่งไม่สำเร็จ หรือ process ดับระหว่างสองขั้นตอนนี้ ไม่มีตัวส่งซ้ำ (ดูนโยบายข้อ 4)
+  ทางแก้ที่ยังไม่ได้ทำคือ transactional outbox + reconciler (ขั้น 4b ทำเมื่อเจ้าของสั่งเท่านั้น)
+- **log "publish failed" ไม่ได้แปลว่า event หายแน่นอน:** หลัง timeout ข้อความอาจถูกส่งไปทีหลัง
+  (ทดสอบแล้ว 1 ใน 4 order ถูกส่งทีหลัง ดูนโยบายข้อ 4) ต้องเปิดดู order จริงก่อนแก้ด้วยมือ
+- **Kafka ล่มไม่มีอะไรเตือนนอกจาก log:** `/readyz` ไม่เช็ก Kafka (D5) POST ยังได้ 201 แต่ช้าลงเป็นประมาณ `KAFKA_TIMEOUT`
+  วัดได้ 2.0s ต่อ POST ตอน `docker compose stop kafka` (2026-12-04) และ order ใหม่ค้าง `pending`
 - **ไม่มี idempotency key ฝั่ง client:** ถ้า client ส่ง `POST /orders` ซ้ำ (เช่น ลองใหม่หลัง timeout) จะได้ order ซ้ำ
-- **ไม่มี DLQ (dead-letter queue):** event ที่ worker ประมวลผลไม่ได้ยังไม่มีที่พักแยก (ขั้น 4)
+- **ไม่มี DLQ (dead-letter queue):** event ที่ worker ประมวลผลไม่ได้ (JSON พัง, `schemaVersion` ไม่รู้จัก) ถูก log แล้วข้ามไป
+  ข้อความยังอยู่ใน topic จนหมดอายุตาม retention ของ Kafka แต่ไม่มีที่พักแยกหรือเครื่องมือส่งซ้ำ
+- **event ซ้ำได้ (at-least-once):** ทั้งจาก producer ที่ timeout แต่ข้อความถูกเขียนไปแล้ว และจาก worker ที่ดับก่อน commit
+  worker รับ event ซ้ำได้โดยไม่เปลี่ยนข้อมูล แต่ log จะมี `already processed`
+- **MongoDB ล่มทำให้ worker หยุดทั้ง partition:** worker ลองข้อความเดิมซ้ำโดยไม่ข้าม เพื่อไม่ให้ order ค้าง
+  ข้อความถัดไปใน partition เดียวกันจึงต้องรอจนกว่า MongoDB กลับมา
+- **Kafka ไม่มีการยืนยันตัวตนและไม่เข้ารหัส (PLAINTEXT):** ผูกพอร์ตไว้ที่ `127.0.0.1` เท่านั้น
+  โปรแกรมใดบนเครื่องนี้ก็ส่งหรืออ่าน event ได้
+- **`kafka` ใช้ `mem_limit 1536m` ซึ่งเป็นค่าเริ่มของเจ้าของ:** วัดครั้งแรกได้ peak 542 MiB (walkthrough-4 ข้อ 4.10) ยังไม่ได้ปรับ
+- **healthcheck ของ `kafka` เปิด JVM ใหม่ทุก 15 วินาที:** ใช้หน่วยความจำเพิ่มประมาณ 100–120 MiB ชั่วคราว นับรวมใน limit ของ `kafka`
+- **`orders-worker` ไม่มี healthcheck ใน compose:** เหตุผลเดียวกับ `orders-api` (distroless) ดูได้จาก `curl.exe http://127.0.0.1:8081/readyz`
 - **รหัสผ่าน MongoDB มองเห็นได้ผ่าน `docker inspect`:** ขั้น 1 ส่งรหัสด้วย `docker run --env-file .env`
   ส่วนขั้น 2 ส่งผ่าน `environment:` ใน `compose.yaml` ทั้งสองแบบทำให้รหัสผ่านกลายเป็น environment variable ของ container
-  (`MONGO_INITDB_ROOT_PASSWORD` ใน `mongo` และ `MONGO_URI` ใน `orders-api`) ใครที่สั่ง `docker inspect` ได้จะเห็นรหัสผ่าน
+  (`MONGO_INITDB_ROOT_PASSWORD` ใน `mongo` และ `MONGO_URI` ใน `orders-api` และ `orders-worker`) ใครที่สั่ง `docker inspect` ได้จะเห็นรหัสผ่าน
   `docker compose config` ที่ไม่ใส่ `--quiet` พิมพ์ไฟล์ที่แทนค่า `${...}` แล้ว จึงน่าจะมีรหัสผ่านด้วย
   (เจ้าของห้ามรันแบบนี้ ข้อนี้จึงยังไม่ได้ทดสอบ)
   ขั้น 2 ดีขึ้นกว่าเดิมเพียงข้อเดียว: ค่าอื่นใน `.env` (เช่น `MONGO_TEST_URI`) ไม่เข้า container อีกแล้ว
@@ -256,10 +344,11 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
   ถ้าแก้รหัสใน `.env` ทีหลัง `orders-api` จะใช้รหัสใหม่ แต่ MongoDB ยังใช้รหัสเดิม ผลคือ auth fail
   ทางแก้ในตอนนี้คือ `docker compose down -v` ซึ่ง**ลบข้อมูลทั้งหมด**
 - **รหัสผ่าน Redis มองเห็นได้:** `compose.yaml` ส่งรหัสเป็นอาร์กิวเมนต์ `--requirepass` ของ `redis-server`
-  (อยู่ใน command line ของ container) เป็น `REDISCLI_AUTH` ใน env ของ `redis` และเป็น `REDIS_PASSWORD` ใน env ของ `orders-api`
+  (อยู่ใน command line ของ container) เป็น `REDISCLI_AUTH` ใน env ของ `redis` และเป็น `REDIS_PASSWORD` ใน env ของ `orders-api` และ `orders-worker`
   ใครที่สั่ง `docker inspect` ได้จะเห็นรหัส เป็นข้อจำกัดแบบเดียวกับ MongoDB ด้านบน
   ใน Redis ผู้ที่ login แล้วยังอ่านรหัสได้ด้วย `CONFIG GET requirepass`
-- **ค่าเก่าใน cache ค้างได้นานสูงสุด `CACHE_TTL`:** ดูหัวข้อ "ช่องว่างของ cache เก่า" ขั้น 4 ยังมี race ระหว่าง API กับ worker
+- **ค่าเก่าใน cache ค้างได้นานสูงสุด `CACHE_TTL`:** ขั้น 4 worker ลบ key หลังอัปเดต ทำให้ปัญหา**ลดลง แต่ยังไม่หมด**
+  ยังมี race ระหว่าง API กับ worker และกรณีลบ key ไม่สำเร็จ ดูหัวข้อ "ช่องว่างของ cache เก่า"
 - **Redis ล่มทำให้ GET ช้าลงประมาณ `REDIS_TIMEOUT`:** วัดได้ประมาณ 0.21s ต่อ GET ตอน `docker compose stop redis` (2026-12-02)
   ยังไม่มี circuit breaker ทุก request จึงรอ timeout ทุกครั้งจนกว่า Redis กลับมา
 - **ไม่ cache 404 และไม่กัน cache stampede:** id ที่ไม่มีจริง และหลาย request ที่พลาด cache พร้อมกัน ไปถึง MongoDB ทุกครั้ง
@@ -271,7 +360,9 @@ docker compose down -v            # ลบ volume ด้วย ข้อมู�
   ต้องรัน `docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot` แล้วอัปเดต digest ใน `Dockerfile` ด้วยมือ
 - **memory limit ยังไม่ได้ทดสอบกับโหลดหนัก:**
   - `mongo` 1g เป็นค่าเริ่มที่เจ้าของเลือก ไม่ได้มาจากเอกสารหรือการวัด
-  - `orders-api` 31m = 4 × 7.621 MiB ซึ่งวัดหลังยิง `POST /orders` ทีละ request 200 ครั้ง ยังไม่ได้ทดสอบ request พร้อมกันหลายตัว
+  - `orders-api` 35m = 4 × 8.73 MiB และ `orders-worker` 33m = 4 × 8.227 MiB วัดหลัง `POST /orders` ทีละ request 1,000 ครั้ง (2026-12-04)
+    ยังไม่ได้ทดสอบ request พร้อมกันหลายตัว
+  - `kafka-init` 368m = 4 × 92 MiB (peak จาก cgroup `memory.peak`)
   - Go runtime ไม่ได้ตั้ง `GOMEMLIMIT` ถ้าใช้หน่วยความจำเกิน limit container จะถูก OOM kill
 - **healthcheck ของ `mongo` เปิด `mongosh` ใหม่ทุก 10 วินาที:** ใช้ CPU/RAM เป็นระยะ และนับรวมใน limit ของ `mongo`
 - **API ต่อ MongoDB ด้วยผู้ใช้ root:** ผู้ใช้ที่ image สร้างจาก `MONGO_INITDB_ROOT_*` มีสิทธิ์ superuser
