@@ -1,0 +1,79 @@
+# orders-api in the kind cluster. MongoDB, Redis and Kafka stay in compose.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: order-tracker
+  labels:
+    app.kubernetes.io/name: orders-api
+spec:
+  replicas: 1
+  selector:
+    # Must match template.metadata.labels below. The Service in
+    # k8s/api-service.yaml selects Pods with this same label.
+    matchLabels:
+      app.kubernetes.io/name: orders-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orders-api
+    spec:
+      # Longer than SHUTDOWN_TIMEOUT (10s), so in-flight requests can finish
+      # after SIGTERM before the kubelet sends SIGKILL. 30s is also the default.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: orders-api
+          # Built locally with "docker build --target api" and loaded with
+          # "kind load image-archive". Never use the latest tag: it changes the
+          # default pull policy to Always and the pull from a registry fails.
+          image: order-tracker/orders-api:step5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              # HTTP_ADDR default ":8080" listens on every address of the Pod.
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: orders-config
+          env:
+            # From the Secret "orders-secrets" (created by the owner, never
+            # committed). A Secret is base64 encoded, not encrypted.
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secrets
+                  key: MONGO_URI
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secrets
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              memory: 16Mi
+              cpu: 50m
+            limits:
+              # Same as mem_limit in compose.yaml (4x the measured 8.73MiB).
+              # Above this the kernel OOM-kills the container.
+              memory: 35Mi
+              # No CPU limit on purpose: CPU limits are enforced by throttling,
+              # and a throttled process can miss probe timeouts.
+          livenessProbe:
+            # /healthz does not touch MongoDB, Redis or Kafka. If it did, a
+            # database outage would make the kubelet restart a healthy API.
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            # /readyz pings MongoDB within DB_TIMEOUT (3s). timeoutSeconds 4 is
+            # longer, so the API's own 503 decides instead of the probe timeout.
+            # When it fails, the Pod is removed from the Service, not restarted.
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
