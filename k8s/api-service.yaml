@@ -1,0 +1,24 @@
+# Stable in-cluster address for orders-api. The owner reaches it from Windows
+# with: kubectl port-forward svc/orders-api 18080:8080 (18080 avoids the
+# compose port 8080).
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-api
+  namespace: order-tracker
+  labels:
+    app.kubernetes.io/name: orders-api
+spec:
+  # ClusterIP is the default type; written out to make it clear the Service
+  # opens no port on the node or on Windows.
+  type: ClusterIP
+  selector:
+    # Same label as template.metadata.labels in k8s/api-deployment.yaml.
+    # Only Pods that pass their readiness probe receive traffic.
+    app.kubernetes.io/name: orders-api
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      # containerPort of orders-api in the Pod.
+      targetPort: 8080

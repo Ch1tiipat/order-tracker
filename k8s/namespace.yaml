@@ -1,0 +1,6 @@
+# Every Order Tracker object lives in this namespace, so
+# "kubectl delete namespace order-tracker" removes all of them at once.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: order-tracker

@@ -3,6 +3,7 @@
 REST API สำหรับสร้างและดูคำสั่งซื้อ (order) เขียนด้วย Go เก็บข้อมูลใน MongoDB
 และใช้ Redis เป็น cache ของ `GET /orders/{id}` (ขั้น 3)
 หลังสร้าง order แล้ว API ส่ง event ไป Kafka และ `orders-worker` เปลี่ยนสถานะเป็น `processed` (ขั้น 4)
+`orders-api` และ `orders-worker` รันใน Kubernetes (kind) ได้ ส่วน MongoDB, Redis และ Kafka ยังอยู่ใน compose (ขั้น 5)
 เป็นโปรเจกต์ฝึกงาน (learning project)
 
 > **ใครเป็นคนสร้าง:** โค้ดและเอกสารในโปรเจกต์นี้สร้างด้วย Claude Code (AI coding agent)
@@ -321,10 +322,196 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 |---|---|---|---|
 | `go run ./cmd/orders-api`, `go run ./cmd/orders-worker` | Windows | `127.0.0.1:9092` (จาก `.env`) | `127.0.0.1:9092` (listener `PLAINTEXT_HOST`) |
 | container `orders-api`, `orders-worker` | เครือข่ายของ compose | `kafka:19092` (ตั้งใน `compose.yaml`) | `kafka:19092` (listener `PLAINTEXT`) |
+| Pod `orders-api`, `orders-worker` (ขั้น 5) | kind (node ต่อเข้าเครือข่ายของ compose แล้ว) | `kafka:19092` (ตั้งใน `k8s/configmap.yaml`) | `kafka:19092` (listener `PLAINTEXT` ไม่ต้องแก้ Kafka) |
 | controller (KRaft) | ใน container `kafka` | – | `kafka:29093` (listener `CONTROLLER` ไม่ publish) |
 
 ตรวจแล้ว (2026-12-04/05 Asia/Bangkok): โปรแกรมบน Windows ต่อ `127.0.0.1:9092` แล้วได้รายชื่อ broker เป็น `127.0.0.1:9092` และอ่าน event ได้
 ถ้า container ใช้ `127.0.0.1:9092` จะต่อหาตัวเอง ถ้า Windows ใช้ `kafka:19092` จะแปลงชื่อไม่ได้
+
+---
+
+## Kubernetes ด้วย kind (ขั้น 5)
+
+**ในคลัสเตอร์มีแค่ `orders-api` และ `orders-worker` (ทาง 5B)** ส่วน MongoDB, Redis และ Kafka อยู่ใน compose นอกคลัสเตอร์
+
+- คลัสเตอร์ kind ชื่อ `order-tracker` มี node เดียว (`kind/cluster.yaml` ปัก `kindest/node:v1.37.0` ด้วย digest ของ kind v0.33.0)
+- เจ้าของต่อ node ของ kind เข้าเครือข่ายของ compose **ด้วยมือ**:
+  `docker network connect order-tracker_default order-tracker-control-plane`
+  Pod จึงใช้ชื่อ `kafka:19092`, `mongo:27017`, `redis:6379` แบบเดียวกับ container ใน compose และไม่ต้องแก้ listener ของ Kafka
+- การเชื่อมนี้**หายไป**เมื่อเครือข่ายของ compose ถูกสร้างใหม่ (เช่น หลัง `docker compose down` แล้ว `up`) หรือเมื่อสร้างคลัสเตอร์ใหม่ ต้องสั่งซ้ำทุกครั้ง
+- ทุก object อยู่ใน namespace `order-tracker`
+- ทุกคำสั่ง `kubectl` ใส่ `--context kind-order-tracker` กันการสั่งผิดคลัสเตอร์
+
+| ไฟล์ | หน้าที่ |
+|---|---|
+| `kind/cluster.yaml` | ชื่อคลัสเตอร์ + node image ที่ปักด้วย digest ไม่มี `extraPortMappings` (ไม่เปิดพอร์ตของ host) |
+| `k8s/namespace.yaml` | namespace `order-tracker` |
+| `k8s/configmap.yaml` | ค่าที่ไม่ลับ (`orders-config`) ค่าเดียวกับที่ compose ใช้ |
+| `k8s/secret.example.env` | **รูปแบบ**ของ Secret มีแค่ค่า `CHANGE_ME` ไม่ใช่ manifest อย่า `apply` ไฟล์นี้ |
+| `k8s/api-deployment.yaml`, `k8s/api-service.yaml` | `orders-api` 1 replica + Service ClusterIP พอร์ต 8080 |
+| `k8s/worker-deployment.yaml` | `orders-worker` 1 replica ไม่มี Service (พอร์ต 8081 มีไว้ให้ probe) |
+
+### สร้างทั้งหมดตั้งแต่ศูนย์ (PowerShell ที่โฟลเดอร์โปรเจกต์)
+
+ต้องมี kind v0.33.0 และ compose ต้องเปิดแค่บริการข้อมูล
+**ห้ามเปิด** `orders-api`/`orders-worker` ของ compose หรือ `go run` worker พร้อมกัน เพราะใช้ consumer group `orders-worker` เดียวกัน
+
+```powershell
+docker compose up -d mongo redis kafka kafka-init
+kind create cluster --config kind/cluster.yaml
+docker network connect order-tracker_default order-tracker-control-plane
+
+docker build --target api -t order-tracker/orders-api:step5 .
+docker build --target worker -t order-tracker/orders-worker:step5 .
+docker image save --platform linux/amd64 --output "$env:TEMP\orders-api-step5.tar" order-tracker/orders-api:step5
+kind load image-archive "$env:TEMP\orders-api-step5.tar" --name order-tracker
+docker image save --platform linux/amd64 --output "$env:TEMP\orders-worker-step5.tar" order-tracker/orders-worker:step5
+kind load image-archive "$env:TEMP\orders-worker-step5.tar" --name order-tracker
+Remove-Item "$env:TEMP\orders-api-step5.tar", "$env:TEMP\orders-worker-step5.tar"
+
+kubectl --context kind-order-tracker apply -f k8s/namespace.yaml
+```
+
+- ใช้ `docker image save` + `kind load image-archive` เพราะ Docker Desktop ของเจ้าของใช้ containerd image store
+  และ `kind load docker-image` ใช้ไม่ได้กับ store นี้ (https://kind.sigs.k8s.io/docs/user/known-issues/ หัวข้อ "Unable to `kind load` Docker Images")
+- ตรวจ store ได้ด้วย `docker info -f '{{ .DriverStatus }}'` ถ้าได้ `[[driver-type io.containerd.snapshotter.v1]]` แปลว่าใช้ containerd
+
+**Secret `orders-secrets`** สร้างจากไฟล์ `k8s/secret.local.env` ซึ่ง git ไม่ติดตาม (อยู่ใน `.gitignore`)
+รูปแบบดูได้จาก `k8s/secret.example.env` ส่วนค่าจริงประกอบจากตัวแปรใน `.env` โดยไม่พิมพ์ค่าออกมา:
+
+```powershell
+git check-ignore -v k8s/secret.local.env   # ต้องได้ .gitignore:7:k8s/secret.local.env ก่อนไปต่อ
+Get-Content .env | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' } | ForEach-Object {
+  $name, $value = $_ -split '=', 2
+  Set-Item -Path "Env:$name" -Value $value
+}
+$secretText = "MONGO_URI=mongodb://$($env:MONGO_INITDB_ROOT_USERNAME):$($env:MONGO_INITDB_ROOT_PASSWORD)@mongo:27017/?authSource=admin`nREDIS_PASSWORD=$($env:REDIS_PASSWORD)`n"
+Set-Content -Path k8s\secret.local.env -Value $secretText -Encoding ascii -NoNewline
+Remove-Variable secretText
+kubectl --context kind-order-tracker -n order-tracker create secret generic orders-secrets --from-env-file=k8s/secret.local.env
+kubectl --context kind-order-tracker -n order-tracker describe secret orders-secrets   # แสดงแค่จำนวนไบต์
+Remove-Item k8s\secret.local.env
+```
+
+- `-NoNewline` กับ `` `n `` ทำให้ไฟล์เป็น LF เท่านั้น เอกสารของ `--from-env-file` ไม่ได้บอกว่าตัด `\r` ทิ้งหรือไม่
+- `MONGO_URI` ใน Secret ชี้ `mongo:27017` เหมือนที่ `compose.yaml` ประกอบ ไม่ใช่ `127.0.0.1` แบบใน `.env`
+
+แล้ว apply ทีละไฟล์ (อย่าใช้ `apply -f k8s/` เพราะโฟลเดอร์นี้มี `secret.example.env` ซึ่งไม่ใช่ manifest):
+
+```powershell
+kubectl --context kind-order-tracker apply -f k8s/configmap.yaml
+kubectl --context kind-order-tracker apply -f k8s/api-deployment.yaml
+kubectl --context kind-order-tracker apply -f k8s/api-service.yaml
+kubectl --context kind-order-tracker apply -f k8s/worker-deployment.yaml
+kubectl --context kind-order-tracker -n order-tracker get pods
+kubectl --context kind-order-tracker -n order-tracker port-forward svc/orders-api 18080:8080   # หน้าต่างแยก
+```
+
+API อยู่ที่ `http://127.0.0.1:18080` (18080 ไม่ชนกับ 8080 ของ compose)
+
+### 127.0.0.1 คือ "ตัวเอง" ของคนที่รันโค้ด
+
+ที่อยู่ที่ถูกต้องขึ้นกับว่าโค้ดบรรทัดนั้นรันอยู่ที่ไหน:
+
+| ต่ออะไร | Windows (`go run`) | container ใน compose | Pod ใน kind | Windows ผ่าน `kubectl port-forward` |
+|---|---|---|---|---|
+| Kafka | `127.0.0.1:9092` | `kafka:19092` | `kafka:19092` (หลัง `docker network connect`) | – (Kafka ไม่ได้อยู่ในคลัสเตอร์) |
+| MongoDB | `127.0.0.1:27017` | `mongo:27017` | `mongo:27017` (หลัง `docker network connect`) | – |
+| Redis | `127.0.0.1:6379` | `redis:6379` | `redis:6379` (หลัง `docker network connect`) | – |
+| API | `127.0.0.1:8080` | `127.0.0.1:8080` (publish จาก compose) | Service `orders-api:8080` | `127.0.0.1:18080` → Service `orders-api` พอร์ต 8080 |
+
+- ใน Pod `127.0.0.1` คือ Pod เอง พอร์ตที่ compose ผูกไว้กับ `127.0.0.1` ของ Windows (เช่น `127.0.0.1:9092`) จึงเข้าจาก Pod ไม่ได้
+  เอกสารของ Docker: "If you include the localhost IP address (`127.0.0.1`) … only the Docker host can access the published container port" (https://docs.docker.com/engine/network/port-publishing/)
+- ใน kind ทั้งสองโปรแกรมต้องฟังทุก IP ของ Pod เพราะ probe และ Service ต่อมาที่ IP ของ Pod
+  - `HTTP_ADDR` (`:8080`) และ `WORKER_HTTP_ADDR` (`:8081`) จึงใช้ค่าตั้งต้นที่ไม่มี host และไม่ได้ใส่ใน ConfigMap
+  - `go doc net.Listen`: ถ้า host ว่าง "Listen listens on all available unicast and anycast IP addresses of the local system"
+  - ถ้าตั้งเป็น `127.0.0.1` probe จะล้ม แต่ `port-forward` ยังใช้ได้ ทำให้เข้าใจผิดว่าปกติ
+- แถว Pod ใช้ได้เพราะ `docker network connect` เท่านั้น ถ้าไม่ได้สั่ง ชื่อ `kafka`, `mongo`, `redis` จะแปลงไม่ได้ใน Pod
+
+### ข้อควรรู้จากการทดสอบ
+
+- **`port-forward` ผูกกับ Pod ตัวเดียว:** เมื่อ Pod ถูกแทนที่ (ลบ Pod หรือ rollout) จะหลุดด้วย `lost connection to pod`
+  และ `curl` ได้ `Empty reply from server` ต้องสั่ง `port-forward` ใหม่
+- **ใช้ `curl.exe -sS`:** `-s` อย่างเดียวซ่อนข้อความ error ทำให้มองไม่เห็นว่าการเชื่อมต่อล้ม ส่วน `-S` แสดง error กลับมา
+- **`crictl rmi` ลบทุกแท็กที่ชี้อิมเมจ ID เดียวกัน:** ตอนล้างแท็ก `:latest` ที่ทดสอบ แท็ก `step5` ใน node หายไปด้วย
+  เพราะทั้งสองแท็กเป็นอิมเมจเดียวกัน ถ้าทำแบบนี้ต้อง `kind load image-archive` แท็ก `step5` ใหม่
+- **อิมเมจ distroless ไม่มี shell:** `kubectl exec … -- sh` ใช้ไม่ได้ ดูข้อมูลผ่าน `logs`, `describe` และ endpoint HTTP แทน
+- **แท็ก `:latest` ห้ามใช้:** Pod ที่ใช้ `:latest` ได้ pull policy `Always` และพยายาม pull จาก registry
+  ทั้งที่อิมเมจอยู่ใน node แล้ว ผลคือ `ErrImagePull`/`ImagePullBackOff`
+
+### ปิดตอนเลิกงาน
+
+```powershell
+kind delete cluster --name order-tracker
+docker compose down        # ห้ามใส่ -v (จะลบข้อมูลใน volume)
+```
+
+ลำดับนี้ (ลบคลัสเตอร์ก่อน `down`) มาจาก**ข้อสันนิษฐานที่ยังไม่ได้ทดสอบ**:
+node ที่ยังต่ออยู่กับ `order-tracker_default` อาจทำให้ compose ลบเครือข่ายนี้ไม่ได้
+ถ้าจะเก็บคลัสเตอร์ไว้ ให้ใช้ `docker network disconnect order-tracker_default order-tracker-control-plane` ก่อน `down` แทน
+
+### ข้อจำกัดของขั้น 5 (Known limitations)
+
+- **บริการข้อมูลอยู่นอกคลัสเตอร์:** MongoDB, Redis และ Kafka อยู่ใน compose และต้องต่อ node เข้าเครือข่ายของ compose ด้วยมือ (`docker network connect`)
+  ถ้าลืม หรือเครือข่ายถูกสร้างใหม่ Pod จะแปลงชื่อ `kafka`/`mongo`/`redis` ไม่ได้
+- **node เดียว replica เดียว ไม่มี HA:** ถ้า node หรือ Pod ล่ม ระบบหยุดจนกว่า Pod ใหม่จะพร้อม
+- **เข้าถึงจาก Windows ผ่าน `kubectl port-forward` เท่านั้น:** ไม่มี Ingress หรือ LoadBalancer
+  และยังไม่ได้ทดสอบเรียก Service `orders-api` จากใน Pod อื่น
+- **ไม่มี metrics-server:** ยังไม่ได้วัดหน่วยความจำของ Pod ใน kind
+  limit 35Mi (api) และ 33Mi (worker) มาจากค่าที่วัดใน compose × 4 ระหว่างทดสอบไม่เห็น `OOMKilled`
+- **ไม่มี CPU limit โดยตั้งใจ:** Kubernetes บังคับ CPU limit ด้วยการ throttle ซึ่งอาจทำให้ probe timeout
+  ข้อเสียคือ Pod ใช้ CPU ได้ไม่จำกัด
+- **ไม่มี** `startupProbe`, HPA, PodDisruptionBudget และ NetworkPolicy
+- **Secret เป็นแค่ base64 ไม่ใช่การเข้ารหัส:** ใครอ่าน Secret ใน namespace นี้ได้ ก็ถอดค่าได้ทันที (เจ้าของทดสอบกับ Secret ตัวอย่างสมมติ)
+  Secret สร้างด้วยมือจากไฟล์ในเครื่อง ไม่มีการหมุนรหัส
+- **อิมเมจโหลดเข้า node ด้วยมือ:** ไม่มี registry และไม่มี CI/CD แก้โค้ดแล้วต้อง build, save และ load ใหม่เอง
+- **readiness ของ worker ขึ้นกับ MongoDB แต่ไม่ได้หยุดการ consume:** worker ไม่มี Service
+  readiness ที่ล้มจึงแค่แสดง `READY 0/1` ส่วน loop ยังลองข้อความเดิมซ้ำตามนโยบายของขั้น 4
+- **ข้อจำกัดของขั้น 4 ยังอยู่ครบ:** ไม่มี DLQ, ไม่มี reconciler และไม่มี transactional outbox (ดู Known limitations ด้านล่าง)
+- **ยังไม่ได้ทดสอบ:**
+  - ลำดับปิด kind ก่อน `docker compose down`
+  - เวลาปิดแยกเป็นส่วนๆ (loop, `consumer.Close()`, HTTP, MongoDB)
+  - เวลาที่ worker ได้รับ event แรกหลังเริ่มใหม่
+  - replica ตัวที่ 4 ไม่ได้ partition (เขียนไว้ในคอมเมนต์ของ YAML แต่ไม่ได้ทดสอบ)
+  - Service กระจายโหลดไปหลาย replica ของ api
+  - การเรียก Service ClusterIP จากใน Pod
+  - `OOMKilled`, CPU throttling และหน่วยความจำจริงของ Pod ใน kind
+  - `port-forward` ไป worker (18081)
+
+### ผลที่วัดได้ (เจ้าของรันเอง 2026-12-05 Asia/Bangkok)
+
+ตัวเลขที่วัดครั้งเดียวระบุว่า "ตัวอย่างเดียว"
+
+- **คลัสเตอร์:** kind v0.33.0, node เดียว `kindest/node:v1.37.0` ปักด้วย digest
+  - หน่วยความจำของ node 591.4 MiB ทันทีหลังสร้าง (ยังไม่นิ่ง)
+  - รวมกับบริการข้อมูลใน compose ประมาณ 1.36 GiB จาก 7.662 GiB ของ WSL VM (ตัวอย่างเดียว)
+- **apply ครบ:** ConfigMap, Secret, Deployment+Service ของ api และ Deployment ของ worker
+  - Pod ทั้งสองเป็น `1/1` และ `RESTARTS 0`
+  - log ของ api มี `order cache enabled`, `order events enabled` และ `orders-api listening` ที่ `:8080`
+  - log ของ worker มี `orders-worker started`
+  - มี event `Readiness probe failed` แบบ connection refused ครั้งเดียวตอนเริ่ม
+- **ครบวง:** `POST /orders` ได้ 201 และสถานะ `pending`
+  - worker ประมวลผลที่ partition 2 offset 694 ภายในประมาณ 0.1 วินาที (`createdAt` 14:35:08.677, `updatedAt` 14:35:08.781)
+  - GET ครั้งแรกได้ `X-Cache: MISS` และสถานะ `processed` ครั้งที่สองได้ `HIT`
+- **ลบ Pod ของ api:** ได้ Pod ใหม่ชื่อใหม่ ใช้เวลาลบ 1.3 วินาที (ตัวอย่างเดียว) `port-forward` เดิมหลุดและต้องสั่งใหม่
+- **readiness:** หยุด MongoDB แล้ว api และ worker เป็น `READY 0/1` และ `RESTARTS 0`
+  - endpoint ของ api ใน EndpointSlice เป็น `ready=False`
+  - `/healthz` ได้ 200 แต่ `/readyz` ได้ 503 `database is not reachable`
+  - เปิด MongoDB กลับแล้วเป็น `1/1` และ `ready=True` โดย `RESTARTS` ยังเป็น 0
+- **liveness:** แพตช์ path ชั่วคราวเป็น `/nope` (ไม่ได้ commit)
+  - ภายใน 75 วินาทีได้ `RESTARTS=2` ใน Pod ชื่อเดิม
+  - มี event `Liveness probe failed: ... 404` และ `failed liveness probe, will be restarted`
+  - apply ไฟล์เดิมแล้ว ReplicaSet กลับเป็นแฮชเดิม
+- **เวลาลบ Pod ของ worker 3 ครั้ง:** 8.2, 3.9 และ 3.9 วินาที รวมเวลาของ `kubectl` ด้วย
+  - ต่ำกว่า grace period 30 วินาที (ใน compose วัดได้ 0.4–7.4 วินาที)
+- **scale worker เป็น 3:** partition 0, 1, 2 แยกไปคนละ Pod
+  - Kafka เห็น HOST ของทั้งสามตัวเป็น `172.18.0.5` ซึ่งคือ `order-tracker-control-plane` บนเครือข่ายของ compose
+  - scale กลับเป็น 1 แล้ว partition ทั้งสามไปอยู่กับ consumer ตัวเดียวภายใน 15 วินาที และ LAG เป็น 0
+- **ทดสอบให้พัง:**
+  - `:latest` ได้ `ErrImagePull`/`ImagePullBackOff` (policy `Always`, docker.io ตอบ pull access denied)
+  - worker ที่ไม่มี Secret ได้ log `MONGO_URI is required`, STATUS `Error` และ `RESTARTS` 3 ใน 51 วินาที
+  - Service ที่ selector ไม่ตรงได้ ENDPOINTS เป็น `<unset>`
+  - Secret ถอด base64 ได้ทันที
 
 ---
 
@@ -380,7 +567,8 @@ client ของ Kafka ต่อสองจังหวะ: (1) ต่อที
 - **ค่าของขั้น 3 ที่เลือกเอง ไม่ได้วัด:** `CACHE_TTL=30s`, `REDIS_TIMEOUT=200ms`, `maxmemory 64mb`, `mem_limit 128m` ของ redis
   ผลวัดครั้งแรก (1,000 order, GET 3,000 ครั้ง) อยู่ใน walkthrough-3 ข้อ 4.8 ยังไม่ได้ปรับค่าตามผลวัด
 - **`orders-api` ไม่มี healthcheck ใน compose:** อิมเมจ distroless ไม่มี shell, curl หรือ wget
-  `docker compose ps` จึงไม่แสดง `(healthy)` ของ api ให้ดู log หรือยิง `/healthz`, `/readyz` เอง (ขั้น 5 จะใช้ probe ของ Kubernetes)
+  `docker compose ps` จึงไม่แสดง `(healthy)` ของ api ให้ดู log หรือยิง `/healthz`, `/readyz` เอง (ใน kind ขั้น 5 ใช้ probe ของ Kubernetes แทน)
+- **ข้อจำกัดของ Kubernetes (ขั้น 5):** ดูหัวข้อ "ข้อจำกัดของขั้น 5 (Known limitations)" ในส่วน Kubernetes ด้านบน
 - **อิมเมจ distroless ปักด้วย digest:** distroless ไม่มีแท็กเวอร์ชัน อิมเมจจึงไม่ได้ security update เอง
   ต้องรัน `docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot` แล้วอัปเดต digest ใน `Dockerfile` ด้วยมือ
 - **memory limit ยังไม่ได้ทดสอบกับโหลดหนัก:**
