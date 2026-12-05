@@ -2,3 +2,6 @@
 .env.*
 !.env.example
 *.exe
+# Step 5: real values for "kubectl create secret generic --from-env-file".
+# Only k8s/secret.example.env (placeholders) is committed.
+k8s/secret.local.env
