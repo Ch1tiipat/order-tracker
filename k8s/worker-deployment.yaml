@@ -1,0 +1,78 @@
+# orders-worker in the kind cluster. No Service: nothing calls the worker.
+# Its HTTP server on :8081 exists only for the kubelet's probes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-worker
+  namespace: order-tracker
+  labels:
+    app.kubernetes.io/name: orders-worker
+spec:
+  # One worker. The topic has 3 partitions, so up to 3 workers can share the
+  # consumer group "orders-worker"; a 4th would get no partition.
+  replicas: 1
+  selector:
+    # Must match template.metadata.labels below.
+    matchLabels:
+      app.kubernetes.io/name: orders-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orders-worker
+    spec:
+      # The worker waits up to SHUTDOWN_TIMEOUT (10s) for the loop, then
+      # consumer.Close() has no timeout of ours (kafka-go MaxWait 10s).
+      # 30s leaves room for both before SIGKILL. Measured in compose: 0.4-7.4s.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: orders-worker
+          # Built with "docker build --target worker", loaded with kind load image-archive.
+          image: order-tracker/orders-worker:step5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: health
+              # WORKER_HTTP_ADDR default ":8081" listens on every address of the Pod.
+              containerPort: 8081
+          envFrom:
+            # Same ConfigMap as orders-api. KAFKA_BROKERS=kafka:19092 works
+            # because the kind node is joined to the compose network.
+            - configMapRef:
+                name: orders-config
+          env:
+            # A Secret is base64 encoded, not encrypted.
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secrets
+                  key: MONGO_URI
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secrets
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              memory: 16Mi
+              cpu: 50m
+            limits:
+              # Same as mem_limit in compose.yaml (4x the measured 8.227MiB).
+              memory: 33Mi
+              # No CPU limit: throttling could make probes time out.
+          livenessProbe:
+            # /healthz touches nothing else, so a MongoDB or Kafka outage does
+            # not restart the worker.
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            # /readyz pings MongoDB. With no Service, failing readiness only
+            # shows READY 0/1; it does NOT stop the worker from consuming.
+            httpGet:
+              path: /readyz
+              port: 8081
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
