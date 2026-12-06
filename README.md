@@ -15,6 +15,143 @@ REST API สำหรับสร้างและดูคำสั่งซ�
 
 ---
 
+## เริ่มต้นใช้งาน (Quick start)
+
+> **สถานะ:** ยังไม่ได้ทดสอบจากศูนย์ (clone ใหม่แล้วทำตามทีละบรรทัด) จะอัปเดตหัวข้อนี้หลังทดสอบ
+> ทดสอบบน Windows เท่านั้น ยังไม่ได้ทดสอบบน macOS หรือ Linux
+
+หัวข้อนี้เปิดทั้งระบบด้วย docker compose บนเครื่องเดียว
+**ทุกคำสั่งในหัวข้อนี้รันใน Git Bash** (ไม่ใช่ PowerShell) เพื่อใช้ shell เดียวกับ smoke test
+ถ้าจะดูรายละเอียดของแต่ละบริการ ดูหัวข้อ "รันทั้งระบบด้วย docker compose" ด้านล่าง
+
+### 1. สิ่งที่ต้องมีก่อน
+
+| เครื่องมือ | ใช้ทำอะไร |
+|---|---|
+| Docker Desktop (เปิดไว้ก่อนเริ่ม) | รัน MongoDB, Redis, Kafka, orders-api และ orders-worker |
+| Git for Windows (มี Git Bash มาด้วย) | clone และรันคำสั่งทั้งหมดในหัวข้อนี้ |
+| curl และ openssl | มากับ Git Bash แล้ว ไม่ต้องติดตั้งแยก |
+
+เวอร์ชันบนเครื่องของเจ้าของ (ยังไม่ได้ทดสอบจากศูนย์): Windows 10.0.26300, Docker Desktop 4.100.1 (Engine 29.9.3),
+Docker Compose v5.7.1, Git 2.52.0.windows.1, curl 8.17.0
+
+หน่วยความจำ: `mem_limit` ใน `compose.yaml` รวมกันได้ 2,612 MiB (mongo 1g, kafka 1g, kafka-init 368m ซึ่งรันแล้วจบ, redis 128m, api 35m, worker 33m)
+นี่คือเพดาน ไม่ใช่ค่าที่ใช้จริง ค่าที่วัดได้อยู่ใน Known limitations
+พอร์ตที่ต้องว่าง: 27017, 6379, 9092, 8080, 8081 (ผูกกับ `127.0.0.1` เท่านั้น)
+
+### 2. clone
+
+```bash
+git clone https://github.com/Ch1tiipat/order-tracker.git
+cd order-tracker
+```
+
+### 3. สร้าง `.env`
+
+`.env` เก็บรหัสผ่าน git ไม่ติดตามไฟล์นี้ ห้าม commit
+compose ต้องการ 3 ค่า: `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, `REDIS_PASSWORD`
+**ค่าตัวอย่างใน `.env.example` (`change-me-...`) ต้องเปลี่ยนทั้ง 3 ค่า**
+
+กติกาของค่า:
+- **ตัวอักษรกับตัวเลขเท่านั้น** เพราะ `compose.yaml` นำรหัสผ่านไปต่อใน URI ของ MongoDB โดยไม่ encode
+- **บันทึกเป็น LF** (ไม่ใช่ CRLF)
+- ค่าอื่นใน `.env` ใช้กับ `go run` และเทสต์เท่านั้น ไม่ต้องแก้ถ้าใช้แค่ compose
+
+วิธีหลัก: ให้ `openssl` สร้างรหัสผ่านแล้วใส่ลงไฟล์ โดยไม่พิมพ์รหัสออกจอ
+
+```bash
+cp .env.example .env
+sed -i "s/^MONGO_INITDB_ROOT_USERNAME=.*/MONGO_INITDB_ROOT_USERNAME=ordersadmin/" .env
+sed -i "s/^MONGO_INITDB_ROOT_PASSWORD=.*/MONGO_INITDB_ROOT_PASSWORD=$(openssl rand -hex 16)/" .env
+sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 16)/" .env
+grep -cE '^(MONGO_INITDB_ROOT_USERNAME|MONGO_INITDB_ROOT_PASSWORD|REDIS_PASSWORD)=change-me' .env   # ต้องได้ 0
+grep -c $'\r' .env                                                                                  # ต้องได้ 0 (ไม่มี CRLF)
+```
+
+- `openssl rand -hex 16` ให้ตัวอักษร `0-9 a-f` 32 ตัว จึงผ่านกติกาข้างบน
+- คำสั่ง `grep -c` พิมพ์แค่จำนวนบรรทัด ไม่พิมพ์ค่า
+- ทางเลือก: เปิด `.env` ด้วย editor แก้ 3 ค่าเอง แล้วบันทึกเป็น LF จากนั้นรัน `grep -c` สองบรรทัดข้างบนเพื่อตรวจ
+
+**ตั้งรหัสผ่านก่อน `up` ครั้งแรก** ถ้าเปลี่ยนทีหลัง MongoDB จะยังใช้รหัสเดิม (ดู "ถ้าพังให้ดูตรงไหน")
+
+### 4. เปิดระบบ
+
+```bash
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+- `config --quiet` ตรวจไฟล์และตัวแปรโดยไม่พิมพ์ค่า **ห้ามรัน `docker compose config` แบบไม่ใส่ `--quiet`** เพราะจะพิมพ์รหัสผ่าน
+- `--wait` รอจนบริการที่มี healthcheck ผ่าน
+- ใน `ps` ควรเห็น `mongo`, `redis`, `kafka` เป็น `(healthy)` และ `orders-api`, `orders-worker` เป็น `Up` (สองตัวนี้ไม่มี healthcheck ใน compose)
+
+### 5. รัน smoke test
+
+```bash
+bash scripts/smoke-test.sh
+echo "exit code: $?"
+```
+
+ผ่านทุกขั้นจะได้บรรทัด `ผ่านครบทุกขั้น` และ exit code `0` ถ้าล้มจะบอกขั้นที่ล้ม (`[a] ล้ม: ...`) และ exit code `1`
+
+| ขั้น | ตรวจอะไร | ถ้าล้ม แปลว่า |
+|---|---|---|
+| 0 | `/healthz` ของ api (8080) และ worker (8081) ตอบ | ยังไม่ได้ `up` หรือ container หยุด |
+| a | `/readyz` ของทั้งสองตัวได้ 200 | ต่อ MongoDB ไม่ได้ |
+| b | `POST /orders` ได้ 201 พร้อม `Location` และ `id` | API บันทึก order ไม่ได้ |
+| c | order เปลี่ยนเป็น `processed` ภายใน 40 วินาที | Kafka หรือ orders-worker ไม่ทำงาน |
+| d | `X-Cache` เป็น `MISS` แล้วตามด้วย `HIT` | Redis ไม่ทำงาน (`BYPASS`) |
+| e | id ที่ไม่มีอยู่ได้ 404 | API ตอบผิดสัญญา |
+
+- **smoke test ทิ้งข้อมูลทดสอบ:** ทุกครั้งที่รันจะสร้าง order จริง 1 รายการ (sku `SMOKE-TEST`) ไว้ใน MongoDB และไม่ลบ
+- ไม่อ่าน `.env` และไม่พิมพ์รหัสผ่าน ใช้แค่ HTTP ไปที่ `127.0.0.1:8080` และ `127.0.0.1:8081`
+- ตัวเลือก (environment variable): `SMOKE_API_URL`, `SMOKE_WORKER_URL`, `SMOKE_POLL_TIMEOUT` (วินาที ค่าตั้งต้น 40)
+  ยังไม่ได้ทดสอบกับ URL อื่นนอกจากค่าตั้งต้นของ compose
+- ทำไมรอนานถึง 40 วินาที: อธิบายในคอมเมนต์ของขั้น c ใน `scripts/smoke-test.sh` (เกี่ยวกับ `CACHE_TTL` 30s)
+
+### 6. ลองยิงด้วยมือ
+
+```bash
+curl -sS -i -X POST http://127.0.0.1:8080/orders -H 'Content-Type: application/json' --data '{"items":[{"sku":"BOOK-001","qty":2,"unitPriceSatang":35000}]}'
+```
+
+ควรได้ `HTTP/1.1 201 Created` และ header `Location: /orders/<id>` นำ id 24 ตัวนั้นมาใส่แทนค่าตัวอย่างด้านล่าง:
+
+```bash
+ORDER_ID=6743a1f0c2b9e4a1d0f3b2c1   # แทนด้วย id ที่ได้จาก POST
+curl -sS -i http://127.0.0.1:8080/orders/$ORDER_ID
+curl -sS -i http://127.0.0.1:8080/orders/$ORDER_ID
+```
+
+- ครั้งแรกควรได้ `X-Cache: MISS` และ `"status":"processed"` (worker มักทำงานเสร็จก่อนเรา GET)
+- ครั้งที่สองควรได้ `X-Cache: HIT` ถ้าเว้นนานเกิน 30 วินาที (`CACHE_TTL`) จะเป็น `MISS` อีก
+- ถ้าเห็น `"status":"pending"` ให้รอสักครู่แล้ว GET ใหม่
+
+### 7. ปิดระบบ
+
+```bash
+docker compose down      # ลบ container และ network ข้อมูลใน volume ยังอยู่ เปิดใหม่ได้ด้วย up
+docker compose down -v   # ลบ volume ด้วย: order ทั้งหมด, event ใน Kafka และผู้ใช้ root ของ MongoDB หายหมด
+```
+
+ใช้ `down` เป็นปกติ ใช้ `down -v` เมื่อต้องการเริ่มใหม่จริงๆ เช่น เปลี่ยนรหัสผ่าน MongoDB หลังเริ่มครั้งแรก
+
+### ถ้าพังให้ดูตรงไหน
+
+สามแถวแรกเป็นอาการที่บันทึกไว้ระหว่างขั้น 2–5 (ดู Known limitations) ส่วนแถวของ smoke test มาจากข้อความของสคริปต์
+
+| อาการ | สาเหตุ | ทางแก้ |
+|---|---|---|
+| ทุกคำสั่ง `docker compose` (รวม `ps`, `logs`, `down`) หยุดด้วย `required variable REDIS_PASSWORD is missing a value` | ไม่มี `.env` หรือ `.env` ไม่มีค่านี้ | ทำข้อ 3 ใหม่ ต้องรันในโฟลเดอร์เดียวกับ `compose.yaml` |
+| เปลี่ยนรหัสผ่าน MongoDB ใน `.env` หลัง `up` ครั้งแรก แล้ว API ต่อ MongoDB ไม่ได้ (auth fail) | image ของ MongoDB สร้างผู้ใช้ root เฉพาะตอน volume ว่าง รหัสใหม่จึงไม่มีผลกับ MongoDB | ใส่รหัสเดิมกลับ หรือ `docker compose down -v` (**ลบข้อมูลทั้งหมด**) แล้ว `up` ใหม่ |
+| API ต่อ MongoDB ไม่ได้ ทั้งที่ตั้งรหัสแล้ว | รหัสมีอักขระ `@ : / ? # [ ] %` | ใช้ตัวอักษรกับตัวเลขเท่านั้น แล้วทำตามแถวบน |
+| smoke test ขั้น 0 บอกว่าต่อ `127.0.0.1:8080` ไม่ได้ | ยังไม่ได้ `up` หรือ container หยุด | `docker compose up -d --build --wait` แล้วดู `docker compose ps` |
+| smoke test ขั้น c ล้ม | Kafka หรือ worker หยุด | `docker compose ps` แล้ว `docker compose logs orders-worker` |
+| smoke test ขั้น d ล้มด้วย `BYPASS` | orders-api ใช้ Redis ไม่ได้ | `docker compose ps redis` แล้ว `docker compose logs orders-api` |
+
+---
+
 ## สัญญาของระบบ (contract)
 
 สัญญาคือข้อตกลงที่ระบบต้องทำตาม ส่วนอื่นของระบบ (client, worker, เทสต์) จะยึดหัวข้อนี้เป็นหลัก
